@@ -14,6 +14,10 @@ jobs:
       SDK_SHA: dde596165b4d1b914d1ca6e1a453a73b82332e25
       APP_SHA: 4a7ed6df0ab77fe8b4fc54cd606378624b5f67be
       CMAKE_BUILD_PARALLEL_LEVEL: 4
+      SCCACHE_CACHE_SIZE: 3G
+      SCCACHE_GHA_ENABLED: 'false'
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,6 +94,32 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Install sccache for MSVC
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: 'v0.16.0'
+      - name: Configure native compiler cache
+        shell: pwsh
+        run: |
+          "SCCACHE_DIR=$env:RUNNER_TEMP\linphone-sccache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SCCACHE_GHA_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          sccache --version
+          if ($LASTEXITCODE -ne 0) { throw "sccache not available" }
+      - name: Restore native compilation cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: windows-sccache-v1-vs2022-x64-qt6101-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-sccache-v1-vs2022-x64-qt6101-
+      - name: Start compiler cache
+        shell: pwsh
+        run: |
+          sccache --stop-server
+          sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw "sccache server startup failed" }
+          sccache --zero-stats
       - name: Configure Windows x64 baseline
         shell: pwsh
         run: |
@@ -111,7 +141,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $shellLink -notmatch 'VC/Tools/MSVC/') { throw "Unexpected linker inside MSYS shell: $shellLink" }
           Write-Host "MSYS shell linker: $shellLink"
           if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
-          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
       - name: Build and install Windows x64
         shell: pwsh
@@ -120,6 +150,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows compilation failed" }
           if (!(Test-Path b/OUTPUT)) { throw "Missing install tree" }
           Get-ChildItem b/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
+      - name: Native cache statistics
+        if: always() && steps.native-cache.outcome == 'success'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          sccache --stop-server
+          exit 0
+      - name: Save native cache even after a build failure
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: linphone-windows-baseline-x64
