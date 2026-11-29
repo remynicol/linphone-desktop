@@ -65,6 +65,13 @@ jobs:
         run: |
           $root = "${{ steps.msys2.outputs.msys2-location }}".Replace("\", "/")
           if (!(Test-Path "$root/usr/bin/bash.exe")) { throw "MSYS2 not found at $root" }
+          # MSYS sh can prepend /usr/bin to PATH. GNU coreutils link.exe is not
+          # a linker; it conflicts with the MSVC linker needed by Meson/dav1d.
+          $gnuLink = "$root/usr/bin/link.exe"
+          if (Test-Path -LiteralPath $gnuLink) {
+            Rename-Item -LiteralPath $gnuLink -NewName "gnu-link.exe"
+          }
+          if (Test-Path -LiteralPath $gnuLink) { throw "GNU link.exe conflict remains" }
           "$root/usr/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "$root" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "$root/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
@@ -97,6 +104,11 @@ jobs:
           cmake --version
           ninja --version
           where.exe cl
+          $link = (Get-Command link.exe -CommandType Application).Source
+          if ($link -notmatch '\\VC\\Tools\\MSVC\\') { throw "Unexpected linker: $link" }
+          Write-Host "MSVC linker: $link"
+          sh -c 'command -v link'
+          if ($LASTEXITCODE -ne 0) { throw "Linker unavailable inside MSYS shell" }
           if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
           cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
