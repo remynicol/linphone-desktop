@@ -104,11 +104,12 @@ jobs:
           cmake --version
           ninja --version
           where.exe cl
-          $link = (Get-Command link.exe -CommandType Application).Source
+          $link = (Get-Command link.exe -CommandType Application | Select-Object -First 1).Source
           if ($link -notmatch '\\VC\\Tools\\MSVC\\') { throw "Unexpected linker: $link" }
           Write-Host "MSVC linker: $link"
-          sh -c 'command -v link'
-          if ($LASTEXITCODE -ne 0) { throw "Linker unavailable inside MSYS shell" }
+          $shellLink = sh -c 'command -v link'
+          if ($LASTEXITCODE -ne 0 -or $shellLink -notmatch 'VC/Tools/MSVC/') { throw "Unexpected linker inside MSYS shell: $shellLink" }
+          Write-Host "MSYS shell linker: $shellLink"
           if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
           cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
