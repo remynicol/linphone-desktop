@@ -41,9 +41,12 @@ jobs:
       - name: Install CMake and Python dependencies
         shell: pwsh
         run: |
-          python -m pip install cmake==3.31.6 pystache six graphviz meson ninja
+          $python = Join-Path $env:pythonLocation "python.exe"
+          & $python -m pip install cmake==3.31.6 pystache six graphviz meson ninja
           if ($LASTEXITCODE -ne 0) { throw "Python dependencies failed" }
-          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          & $python -c "import pystache, six; print(pystache.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python import failed" }
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
           $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: msys2/setup-msys2@v2
         id: msys2
@@ -79,12 +82,16 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:Path = "$(python -c "import sysconfig; print(sysconfig.get_path('scripts'))");$env:Path"
+          $python = (Join-Path $env:pythonLocation "python.exe").Replace("\", "/")
+          & $python -c "import pystache, six; print(pystache.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python import failed" }
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $env:Path = "$scripts;$env:pythonLocation;$env:Path"
           cmake --version
           ninja --version
           where.exe cl
           if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
-          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
+          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
       - name: Build and install Windows x64
         shell: pwsh
