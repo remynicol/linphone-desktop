@@ -49,10 +49,10 @@ jobs:
         id: msys2
         with:
           msystem: MINGW64
-          update: false
+          update: true
           install: >-
             base-devel mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-nasm mingw-w64-x86_64-yasm
+            mingw-w64-x86_64-nasm yasm
             mingw-w64-x86_64-doxygen mingw-w64-x86_64-pkgconf
             mingw-w64-x86_64-graphviz
             perl gawk patch sed gettext-devel intltool
