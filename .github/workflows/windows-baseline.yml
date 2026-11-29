@@ -46,6 +46,7 @@ jobs:
           $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
           $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: MINGW64
           update: false
@@ -58,7 +59,7 @@ jobs:
       - name: Configure MSYS2 paths
         shell: pwsh
         run: |
-          $root = "C:/msys64"
+          $root = "${{ steps.msys2.outputs.msys2-location }}".Replace("\", "/")
           if (!(Test-Path "$root/usr/bin/bash.exe")) { throw "MSYS2 not found at $root" }
           "$root/usr/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           "$root" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
