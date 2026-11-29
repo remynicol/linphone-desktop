@@ -1,0 +1,109 @@
+name: Windows baseline (pinned SDK)
+on:
+  push:
+    branches: [feature/stereo-recording]
+    paths: ['.github/workflows/windows-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      SDK_SHA: dde596165b4d1b914d1ca6e1a453a73b82332e25
+      APP_SHA: 4a7ed6df0ab77fe8b4fc54cd606378624b5f67be
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4a7ed6df0ab77fe8b4fc54cd606378624b5f67be
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch pinned SDK
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          if ($LASTEXITCODE -ne 0) { throw "SDK checkout failed" }
+          Push-Location external/linphone-sdk
+          if ((git rev-parse HEAD) -ne $env:SDK_SHA) { throw "Unexpected SDK revision" }
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git submodule update --init --recursive --jobs 4
+          if ($LASTEXITCODE -ne 0) { throw "SDK dependencies failed" }
+          Pop-Location
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CMake and Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install cmake==3.31.6 pystache six graphviz meson ninja
+          if ($LASTEXITCODE -ne 0) { throw "Python dependencies failed" }
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            base-devel mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-nasm mingw-w64-x86_64-yasm
+            mingw-w64-x86_64-doxygen mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-graphviz
+            perl gawk patch sed gettext-devel intltool
+      - name: Configure MSYS2 paths
+        shell: pwsh
+        run: |
+          $root = "C:/msys64"
+          if (!(Test-Path "$root/usr/bin/bash.exe")) { throw "MSYS2 not found at $root" }
+          "$root/usr/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure Windows x64 baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:Path = "$(python -c "import sysconfig; print(sysconfig.get_path('scripts'))");$env:Path"
+          cmake --version
+          ninja --version
+          where.exe cl
+          if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
+          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+      - name: Build and install Windows x64
+        shell: pwsh
+        run: |
+          cmake --build build-desktop --target install --config RelWithDebInfo --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "Windows compilation failed" }
+          if (!(Test-Path build-desktop/OUTPUT)) { throw "Missing install tree" }
+          Get-ChildItem build-desktop/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linphone-windows-baseline-x64
+          path: build-desktop/OUTPUT/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-baseline-config-logs
+          path: |
+            build-desktop/CMakeCache.txt
+            build-desktop/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
