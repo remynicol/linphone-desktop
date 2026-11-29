@@ -111,19 +111,19 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $shellLink -notmatch 'VC/Tools/MSVC/') { throw "Unexpected linker inside MSYS shell: $shellLink" }
           Write-Host "MSYS shell linker: $shellLink"
           if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
-          cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
       - name: Build and install Windows x64
         shell: pwsh
         run: |
-          cmake --build build-desktop --target install --config RelWithDebInfo --parallel 4
+          cmake --build b --target install --config RelWithDebInfo --parallel 4
           if ($LASTEXITCODE -ne 0) { throw "Windows compilation failed" }
-          if (!(Test-Path build-desktop/OUTPUT)) { throw "Missing install tree" }
-          Get-ChildItem build-desktop/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
+          if (!(Test-Path b/OUTPUT)) { throw "Missing install tree" }
+          Get-ChildItem b/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
       - uses: actions/upload-artifact@v4
         with:
           name: linphone-windows-baseline-x64
-          path: build-desktop/OUTPUT/
+          path: b/OUTPUT/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
@@ -131,7 +131,7 @@ jobs:
         with:
           name: windows-baseline-config-logs
           path: |
-            build-desktop/CMakeCache.txt
-            build-desktop/CMakeFiles/CMakeConfigureLog.yaml
+            b/CMakeCache.txt
+            b/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
           retention-days: 7
