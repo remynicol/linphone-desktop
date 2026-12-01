@@ -77,7 +77,7 @@ AbstractSettingsLayout {
                 Layout.fillWidth: true
                 //: "Séparer les canaux audio"
                 titleText: qsTr("settings_calls_separate_recording_channels_title")
-                //: "Votre voix à gauche et celle de votre correspondant à droite, en enregistrement manuel ou automatique, à partir du prochain appel."
+                //: "Votre voix à gauche, celle du correspondant à droite."
                 subTitleText: qsTr("settings_calls_separate_recording_channels_subtitle")
                 propertyName: "separateCallRecordingChannels"
                 propertyOwner: SettingsCpp

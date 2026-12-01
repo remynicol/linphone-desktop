@@ -1599,7 +1599,7 @@
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="81"/>
         <source>settings_calls_separate_recording_channels_subtitle</source>
-        <translation>Record your voice on the left and the remote voice on the right, for manual or automatic recording, starting with the next call.</translation>
+        <translation>Your voice on the left, the remote voice on the right.</translation>
     </message>
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>

@@ -1599,7 +1599,7 @@
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="81"/>
         <source>settings_calls_separate_recording_channels_subtitle</source>
-        <translation>Votre voix à gauche et celle de votre correspondant à droite, en enregistrement manuel ou automatique, à partir du prochain appel.</translation>
+        <translation>Votre voix à gauche, celle du correspondant à droite.</translation>
     </message>
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
