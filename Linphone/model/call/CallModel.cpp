@@ -45,6 +45,25 @@ CallModel::CallModel(const std::shared_ptr<linphone::Call> &call, QObject *paren
 	mMicroVolumeTimer.start();
 
 	auto state = call->getState();
+	// A model attached to an already established call must not start recording
+	// when its streams resume or are renegotiated.
+	switch (state) {
+		case linphone::Call::State::Idle:
+		case linphone::Call::State::IncomingReceived:
+		case linphone::Call::State::PushIncomingReceived:
+		case linphone::Call::State::IncomingEarlyMedia:
+		case linphone::Call::State::OutgoingInit:
+		case linphone::Call::State::OutgoingProgress:
+		case linphone::Call::State::OutgoingRinging:
+		case linphone::Call::State::OutgoingEarlyMedia:
+		case linphone::Call::State::EarlyUpdatedByRemote:
+		case linphone::Call::State::EarlyUpdating:
+		case linphone::Call::State::Connected:
+			mAutoRecordingPending = call->getDuration() == 0;
+			break;
+		default:
+			break;
+	}
 	if (state == linphone::Call::State::Connected || state == linphone::Call::State::StreamsRunning ||
 	    call->getDuration() > 0)
 		mDurationTimer.start();
@@ -201,7 +220,28 @@ void CallModel::setCameraEnabled(bool enabled) {
 void CallModel::startRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
 	mMonitor->startRecording();
-	emit recordingChanged(mMonitor, mMonitor->getParams()->isRecording());
+	if (mMonitor->getParams()->isRecording()) {
+		emit recordingChanged(mMonitor, true);
+	} else {
+		lWarning() << log().arg("Could not start call recording");
+	}
+}
+
+void CallModel::maybeStartAutomaticRecording() {
+	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
+	// Consume the first StreamsRunning event even when automatic recording is
+	// disabled. Never restart recording after a manual stop or stream update.
+	if (!std::exchange(mAutoRecordingPending, false)) return;
+
+	const auto settings = SettingsModel::getInstance();
+	const auto params = mMonitor->getParams();
+	const auto callLog = mMonitor->getCallLog();
+	if (!settings->getAutomaticallyRecordCallsEnabled() || settings->getDisableCallRecordings() ||
+	    mMonitor->getConference() || (callLog && callLog->wasConference()) ||
+	    !params || params->isRecording() || params->getRecordFile().empty())
+		return;
+
+	startRecording();
 }
 
 void CallModel::stopRecording() {
@@ -545,6 +585,7 @@ void CallModel::onStateChanged(const std::shared_ptr<linphone::Call> &call,
 		emit remoteVideoEnabledChanged(remoteVideoDirection == linphone::MediaDirection::SendOnly ||
 		                               remoteVideoDirection == linphone::MediaDirection::SendRecv);
 		updateConferenceVideoLayout();
+		maybeStartAutomaticRecording();
 	} else if (state == linphone::Call::State::Connected) {
 		mDurationTimer.start();
 	} else if (state == linphone::Call::State::End || state == linphone::Call::State::Error) {
