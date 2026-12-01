@@ -220,11 +220,9 @@ void CallModel::setCameraEnabled(bool enabled) {
 void CallModel::startRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
 	mMonitor->startRecording();
-	if (mMonitor->getParams()->isRecording()) {
-		emit recordingChanged(mMonitor, true);
-	} else {
-		lWarning() << log().arg("Could not start call recording");
-	}
+	const bool recording = mMonitor->isRecording();
+	if (!recording) lWarning() << log().arg("Could not start call recording");
+	emit recordingChanged(recording, {});
 }
 
 void CallModel::maybeStartAutomaticRecording() {
@@ -238,16 +236,24 @@ void CallModel::maybeStartAutomaticRecording() {
 	const auto callLog = mMonitor->getCallLog();
 	if (!settings->getAutomaticallyRecordCallsEnabled() || settings->getDisableCallRecordings() ||
 	    mMonitor->getConference() || (callLog && callLog->wasConference()) ||
-	    !params || params->isRecording() || params->getRecordFile().empty())
+	    !params || mMonitor->isRecording() || params->getRecordFile().empty())
 		return;
 
 	startRecording();
 }
 
+void CallModel::toggleRecording() {
+	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
+	if (mMonitor->isRecording()) stopRecording();
+	else if (mMonitor->getState() == linphone::Call::State::StreamsRunning) startRecording();
+}
+
 void CallModel::stopRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
+	const bool wasRecording = mMonitor->isRecording();
 	mMonitor->stopRecording();
-	emit recordingChanged(mMonitor, mMonitor->getParams()->isRecording());
+	const bool recording = mMonitor->isRecording();
+	emit recordingChanged(recording, wasRecording && !recording ? QString::fromStdString(getRecordFile()) : QString{});
 }
 
 void CallModel::setRecordFile(const std::string &path) {
@@ -595,6 +601,7 @@ void CallModel::onStateChanged(const std::shared_ptr<linphone::Call> &call,
 			emit dtmfProcessed(dtmf.first, false);
 		updateCallErrorFromReason(call->getReason());
 	}
+	emit recordingChanged(call->isRecording(), {});
 	emit stateChanged(call, state, message);
 }
 
