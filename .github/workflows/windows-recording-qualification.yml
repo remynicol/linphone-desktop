@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 180
     env:
       SDK_SHA: 1396b27dda9353251fa802c1f3597c4d7536557f
-      APP_SHA: ada5a5ec978e3427625a6f7272cd321cc63feb24
+      APP_SHA: 561fee8bae114aa38ff9021fab33abe8096ca43c
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       SCCACHE_CACHE_SIZE: 3G
       SCCACHE_GHA_ENABLED: 'false'
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ada5a5ec978e3427625a6f7272cd321cc63feb24
+          ref: 561fee8bae114aa38ff9021fab33abe8096ca43c
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch pinned SDK
