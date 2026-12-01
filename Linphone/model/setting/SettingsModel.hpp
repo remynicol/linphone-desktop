@@ -75,6 +75,9 @@ public:
 	void setDisplayNotificationContent(bool display);
 	bool getDisplayNotificationContent() const;
 
+	void setShowMicSpeakerVuMeter(bool show);
+	bool getShowMicSpeakerVuMeter() const;
+
 	QString getOverriddenBZipPath() const;
 	void setOverriddenBZipPath(QString data);
 
@@ -307,6 +310,8 @@ signals:
 	void showAudioCodecsChanged(bool status);
 
 	void micVolumeChanged(float volume);
+
+	void showMicSpeakerVuMeterChanged(bool show);
 
 	void logsEnabledChanged(bool status);
 	void fullLogsEnabledChanged(bool status);
