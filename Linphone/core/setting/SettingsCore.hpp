@@ -56,6 +56,8 @@ public:
 	    int echoCancellationCalibration READ getEchoCancellationCalibration NOTIFY echoCancellationCalibrationChanged)
 	Q_PROPERTY(bool automaticallyRecordCallsEnabled READ getAutomaticallyRecordCallsEnabled WRITE
 	               setAutomaticallyRecordCallsEnabled NOTIFY automaticallyRecordCallsEnabledChanged)
+	Q_PROPERTY(bool separateCallRecordingChannels READ getSeparateCallRecordingChannels WRITE
+	               setSeparateCallRecordingChannels NOTIFY separateCallRecordingChannelsChanged)
 	Q_PROPERTY(bool callToneIndicationsEnabled READ getCallToneIndicationsEnabled WRITE setCallToneIndicationsEnabled
 	               NOTIFY callToneIndicationsEnabledChanged)
 	Q_PROPERTY(
@@ -191,6 +193,10 @@ public:
 		return mAutomaticallyRecordCallsEnabled;
 	}
 	void setAutomaticallyRecordCallsEnabled(bool enabled);
+	bool getSeparateCallRecordingChannels() {
+		return mSeparateCallRecordingChannels;
+	}
+	void setSeparateCallRecordingChannels(bool enabled);
 
 	bool getCallToneIndicationsEnabled() {
 		return mCallToneIndicationsEnabled;
@@ -382,6 +388,7 @@ signals:
 	void showPastMeetingsChanged();
 
 	void automaticallyRecordCallsEnabledChanged();
+	void separateCallRecordingChannelsChanged();
 	void callToneIndicationsEnabledChanged();
 	void autoAnswerEnabledChanged();
 	void autoAnswerActiveChanged();
@@ -490,6 +497,7 @@ private:
 	QString mDownloadFolder;
 	bool mDisplayNotificationContent;
 	bool mAutomaticallyRecordCallsEnabled;
+	bool mSeparateCallRecordingChannels;
 	bool mCallToneIndicationsEnabled;
 	bool mAutoAnswerEnabled;
 	bool mAutoAnswerActive;

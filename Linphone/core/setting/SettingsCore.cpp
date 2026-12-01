@@ -54,6 +54,7 @@ SettingsCore::SettingsCore(QObject *parent) : QObject(parent) {
 	mAutoDownloadReceivedFiles = settingsModel->getAutoDownloadReceivedFiles();
 	mDisplayNotificationContent = settingsModel->getDisplayNotificationContent();
 	mAutomaticallyRecordCallsEnabled = settingsModel->getAutomaticallyRecordCallsEnabled();
+	mSeparateCallRecordingChannels = settingsModel->getSeparateCallRecordingChannels();
 	mAutoAnswerEnabled = settingsModel->getAutoAnswerEnabled();
 	mAutoAnswerActive = mAutoAnswerEnabled;
 	mKeepCallViewInBackground = settingsModel->getKeepCallViewInBackground();
@@ -182,6 +183,7 @@ SettingsCore::SettingsCore(const SettingsCore &settingsCore) {
 	mAutoDownloadReceivedFiles = settingsCore.mAutoDownloadReceivedFiles;
 	mDisplayNotificationContent = settingsCore.mDisplayNotificationContent;
 	mAutomaticallyRecordCallsEnabled = settingsCore.mAutomaticallyRecordCallsEnabled;
+	mSeparateCallRecordingChannels = settingsCore.mSeparateCallRecordingChannels;
 	mAutoAnswerEnabled = settingsCore.mAutoAnswerEnabled;
 	mAutoAnswerActive = settingsCore.mAutoAnswerActive;
 	mKeepCallViewInBackground = settingsCore.mKeepCallViewInBackground;
@@ -277,6 +279,7 @@ void SettingsCore::reloadSettings() {
 	setAutoDownloadReceivedFiles(settingsModel->getAutoDownloadReceivedFiles());
 	setDisplayNotificationContent(settingsModel->getDisplayNotificationContent());
 	setAutomaticallyRecordCallsEnabled(settingsModel->getAutomaticallyRecordCallsEnabled());
+	setSeparateCallRecordingChannels(settingsModel->getSeparateCallRecordingChannels());
 	setAutoAnswerEnabled(settingsModel->getAutoAnswerEnabled());
 	setAutoAnswerActive(settingsModel->getAutoAnswerEnabled());
 	setKeepCallViewInBackground(settingsModel->getKeepCallViewInBackground());
@@ -463,6 +466,10 @@ void SettingsCore::setSelf(QSharedPointer<SettingsCore> me) {
 	mSettingsModelConnection->makeConnectToModel(
 	    &SettingsModel::automaticallyRecordCallsEnabledChanged, [this](const bool enabled) {
 		    mSettingsModelConnection->invokeToCore([this, enabled]() { setAutomaticallyRecordCallsEnabled(enabled); });
+	    });
+	mSettingsModelConnection->makeConnectToModel(
+	    &SettingsModel::separateCallRecordingChannelsChanged, [this](const bool enabled) {
+		    mSettingsModelConnection->invokeToCore([this, enabled]() { setSeparateCallRecordingChannels(enabled); });
 	    });
 
 	// Auto answer
@@ -740,6 +747,7 @@ void SettingsCore::reset(const SettingsCore &settingsCore) {
 	setHidEnabled(settingsCore.mHidEnabled);
 	setNoiseSuppressionEnabled(settingsCore.mNoiseSuppressionEnabled);
 	setAutomaticallyRecordCallsEnabled(settingsCore.mAutomaticallyRecordCallsEnabled);
+	setSeparateCallRecordingChannels(settingsCore.mSeparateCallRecordingChannels);
 	setAutoAnswerEnabled(settingsCore.mAutoAnswerEnabled);
 	setAutoAnswerActive(settingsCore.mAutoAnswerActive);
 	setKeepCallViewInBackground(settingsCore.mKeepCallViewInBackground);
@@ -934,6 +942,13 @@ void SettingsCore::setAutomaticallyRecordCallsEnabled(bool enabled) {
 	if (mAutomaticallyRecordCallsEnabled != enabled) {
 		mAutomaticallyRecordCallsEnabled = enabled;
 		emit automaticallyRecordCallsEnabledChanged();
+		setIsSaved(false);
+	}
+}
+void SettingsCore::setSeparateCallRecordingChannels(bool enabled) {
+	if (mSeparateCallRecordingChannels != enabled) {
+		mSeparateCallRecordingChannels = enabled;
+		emit separateCallRecordingChannelsChanged();
 		setIsSaved(false);
 	}
 }
@@ -1441,6 +1456,7 @@ void SettingsCore::writeIntoModel(std::shared_ptr<SettingsModel> model) const {
 	model->setHidEnabled(mHidEnabled);
 	model->setNoiseSuppressionEnabled(mNoiseSuppressionEnabled);
 	model->setAutomaticallyRecordCallsEnabled(mAutomaticallyRecordCallsEnabled);
+	model->setSeparateCallRecordingChannels(mSeparateCallRecordingChannels);
 	model->setAutoAnswerEnabled(mAutoAnswerEnabled);
 	model->setKeepCallViewInBackground(mKeepCallViewInBackground);
 
@@ -1518,6 +1534,7 @@ void SettingsCore::writeFromModel(const std::shared_ptr<SettingsModel> &model) {
 	mHidEnabled = model->getHidEnabled();
 	mNoiseSuppressionEnabled = model->getNoiseSuppressionEnabled();
 	mAutomaticallyRecordCallsEnabled = model->getAutomaticallyRecordCallsEnabled();
+	mSeparateCallRecordingChannels = model->getSeparateCallRecordingChannels();
 	mAutoAnswerEnabled = model->getAutoAnswerEnabled();
 	mAutoAnswerActive = mAutoAnswerEnabled;
 	mKeepCallViewInBackground = model->getKeepCallViewInBackground();

@@ -1593,6 +1593,16 @@
     </message>
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
+        <source>settings_calls_separate_recording_channels_title</source>
+        <translation>Separate audio channels</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="81"/>
+        <source>settings_calls_separate_recording_channels_subtitle</source>
+        <translation>Record your voice on the left and the remote voice on the right, for manual or automatic recording, starting with the next call.</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
         <source>settings_calls_auto_answer_title</source>
         <extracomment>&quot;Répondre automatiquement aux appels entrants&quot;</extracomment>
         <translation>Automatically answer incoming calls</translation>

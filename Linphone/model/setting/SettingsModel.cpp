@@ -605,6 +605,17 @@ void SettingsModel::setAutomaticallyRecordCallsEnabled(bool enabled) {
 	emit automaticallyRecordCallsEnabledChanged(enabled);
 }
 
+bool SettingsModel::getSeparateCallRecordingChannels() const {
+	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
+	return !!mConfig->getInt("sound", "recording_separate_channels", 0);
+}
+
+void SettingsModel::setSeparateCallRecordingChannels(bool enabled) {
+	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
+	mConfig->setInt("sound", "recording_separate_channels", enabled);
+	emit separateCallRecordingChannelsChanged(enabled);
+}
+
 bool SettingsModel::getAutoAnswerEnabled() const {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
 	return !!mConfig->getInt(UiSection, "auto_answer", 0);
