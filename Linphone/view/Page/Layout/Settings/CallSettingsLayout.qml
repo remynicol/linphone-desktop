@@ -75,6 +75,16 @@ AbstractSettingsLayout {
             }
             SwitchSetting {
                 Layout.fillWidth: true
+                //: "Séparer les canaux audio"
+                titleText: qsTr("settings_calls_separate_recording_channels_title")
+                //: "Votre voix à gauche, celle du correspondant à droite."
+                subTitleText: qsTr("settings_calls_separate_recording_channels_subtitle")
+                propertyName: "separateCallRecordingChannels"
+                propertyOwner: SettingsCpp
+                visible: !SettingsCpp.disableCallRecordings
+            }
+            SwitchSetting {
+                Layout.fillWidth: true
                 //: "Répondre automatiquement aux appels entrants"
                 titleText: qsTr("settings_calls_auto_answer_title")
                 //: "Les appels entrants seront décrochés automatiquement"

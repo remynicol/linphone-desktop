@@ -1593,6 +1593,16 @@
     </message>
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
+        <source>settings_calls_separate_recording_channels_title</source>
+        <translation>Séparer les canaux audio</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="81"/>
+        <source>settings_calls_separate_recording_channels_subtitle</source>
+        <translation>Votre voix à gauche, celle du correspondant à droite.</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
         <source>settings_calls_auto_answer_title</source>
         <extracomment>&quot;Répondre automatiquement aux appels entrants&quot;</extracomment>
         <translation>Répondre automatiquement aux appels entrants</translation>
