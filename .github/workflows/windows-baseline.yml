@@ -1,7 +1,7 @@
 name: Windows baseline (pinned SDK)
 on:
   push:
-    branches: [feature/stereo-recording]
+    branches: [feature/stereo-recording, fix/windows-baseline-packaging]
     paths: ['.github/workflows/windows-baseline.yml']
   workflow_dispatch:
 permissions:
@@ -150,6 +150,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows compilation failed" }
           if (!(Test-Path b/OUTPUT)) { throw "Missing install tree" }
           Get-ChildItem b/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
+      - name: Deploy Qt runtime and QML imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path b/OUTPUT/bin).Path
+          $exe = Join-Path $bin 'linphone.exe'
+          $qml = (Resolve-Path Linphone).Path
+          $deploy = (Get-Command windeployqt.exe -CommandType Application | Select-Object -First 1).Source
+          & $deploy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot run windeployqt' }
+          # The install target already deploys the MSVC runtime.
+          & $deploy --release --no-compiler-runtime --qmldir $qml $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed' }
+          foreach ($relative in @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Quick.dll', 'Qt6NetworkAuth.dll', 'Qt6OpenGL.dll', 'Qt6Qml.dll', 'platforms/qwindows.dll', 'qml/QtQuick/qmldir')) {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $relative) -PathType Leaf)) {
+              throw "Missing runtime file: $relative"
+            }
+          }
+          Write-Host "Qt runtime deployed into $bin"
       - name: Native cache statistics
         if: always() && steps.native-cache.outcome == 'success'
         shell: pwsh
@@ -178,3 +197,46 @@ jobs:
             b/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
           retention-days: 7
+  smoke:
+    name: Smoke test packaged Windows baseline
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linphone-windows-baseline-x64
+          path: package
+      - name: Launch packaged Linphone without build dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path package/bin).Path
+          $exe = Join-Path $bin 'linphone.exe'
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($name in @('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_QPA_PLATFORM', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'QT_DIR', 'QTDIR', 'QT_ROOT_DIR')) {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
+          $env:QT_DEBUG_PLUGINS = '1'
+          $stdout = Join-Path $env:RUNNER_TEMP 'linphone-stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'linphone-stderr.log'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $bin -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          try {
+            if ($process.WaitForExit(20000)) {
+              throw "Linphone exited during startup: $($process.ExitCode)"
+            }
+            $process.Refresh()
+            $modules = @($process.Modules)
+            foreach ($name in @('Qt6Core.dll', 'Qt6Quick.dll', 'Qt6Qml.dll', 'qwindows.dll')) {
+              $module = $modules | Where-Object { $_.ModuleName -ieq $name } | Select-Object -First 1
+              if (!$module -or !$module.FileName.StartsWith("$bin\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Runtime module not loaded from package: $name"
+              }
+            }
+            Write-Host 'Linphone stayed running and loaded its packaged Qt runtime.'
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            foreach ($log in @($stdout, $stderr)) {
+              if (Test-Path $log) { Get-Content $log -Tail 100 }
+            }
+          }
