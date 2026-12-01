@@ -10,7 +10,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 180
     env:
-      SDK_SHA: a5c5f369e77f47fa7b8183c02c0b6e23eaf0c37d
+      SDK_SHA: 0f4d79502ef7fc333fc7936091e375245fcf4fd8
       APP_SHA: ${{ github.sha }}
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       SCCACHE_CACHE_SIZE: 3G
