@@ -19,6 +19,7 @@ STRING = ctypes.c_char_p
 INT = ctypes.c_int
 BOOL = ctypes.c_ubyte
 STREAMS_RUNNING = 8
+PAUSED = 10
 SAMPLE_RATE = 8000
 
 
@@ -44,6 +45,8 @@ def load_sdk(path):
         "linphone_core_get_calls": (POINTER, POINTER),
         "linphone_core_invite": (POINTER, POINTER, STRING),
         "linphone_call_get_state": (INT, POINTER),
+        "linphone_call_pause": (INT, POINTER),
+        "linphone_call_resume": (INT, POINTER),
         "linphone_call_terminate": (INT, POINTER),
     }
     for name, (return_type, *arguments) in signatures.items():
@@ -266,10 +269,22 @@ def verify_windows_app(args):
                 verify_mkv(recorded)
                 if stop_at_button:
                     digest = hashlib.sha256(recorded.read_bytes()).digest()
-                    end = time.monotonic() + 2
-                    await_event(peer.iterate, lambda: time.monotonic() >= end, "the call after manual stop")
                     if peer.state(call) != STREAMS_RUNNING:
                         raise RuntimeError("Stopping the recording ended the call")
+                    if sdk.linphone_call_pause(call) != 0:
+                        raise RuntimeError("Could not place the call on hold")
+                    await_event(peer.iterate, lambda: peer.state(call) == PAUSED, "the call to pause")
+                    if sdk.linphone_call_resume(call) != 0:
+                        raise RuntimeError("Could not resume the call")
+                    await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "the call to resume")
+                    end = time.monotonic() + 2
+
+                    def recording_stayed_off():
+                        if controls("Stop recording"):
+                            raise RuntimeError("Recording started again after hold and resume")
+                        return time.monotonic() >= end
+
+                    await_event(peer.iterate, recording_stayed_off, "the call after resume")
                     peer.hang_up(call)
                     await_event(peer.iterate, lambda: not sdk.linphone_core_get_calls(peer.core), "the call to end")
                     if hashlib.sha256(recorded.read_bytes()).digest() != digest:
@@ -277,6 +292,10 @@ def verify_windows_app(args):
                 case = "button-stop" if stop_at_button else "hangup-stop"
                 (args.results / f"{case}.mkv").write_bytes(recorded.read_bytes())
                 print(f"PASS incoming automatic recording: {case}", flush=True)
+        except Exception:
+            for window in desktop.windows(process=app.pid):
+                window.print_control_identifiers()
+            raise
         finally:
             if app.poll() is None:
                 app.terminate()
