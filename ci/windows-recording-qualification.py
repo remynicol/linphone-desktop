@@ -3,6 +3,7 @@
 import argparse
 import array
 import ctypes
+import faulthandler
 import hashlib
 import math
 import os
@@ -149,6 +150,7 @@ class Peer:
 
 
 def await_event(iterate, predicate, description, timeout=20):
+    print(f"Waiting for {description}", flush=True)
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         iterate()
@@ -349,4 +351,8 @@ if __name__ == "__main__":
     for option in ("package", "profile", "documents", "results"):
         setattr(args, option, getattr(args, option).resolve())
     args.results.mkdir(parents=True, exist_ok=True)
-    verify_windows_app(args)
+    faulthandler.dump_traceback_later(90, exit=True)
+    try:
+        verify_windows_app(args)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
