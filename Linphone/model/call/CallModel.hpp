@@ -119,8 +119,6 @@ private:
 	bool sendDtmf(QChar key);
 	void processDtmfQueue();
 	void startRecording();
-	void maybeStartAutomaticRecording();
-	bool mAutoRecordingPending = false;
 
 	QTimer mDurationTimer;
 	QTimer mMicroVolumeTimer;
