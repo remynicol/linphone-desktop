@@ -34,7 +34,7 @@ jobs:
       - name: Check auto recording and saved audio in two incoming calls
         shell: pwsh
         run: |
-          $docs = [Environment]::GetFolderPath('MyDocuments')
+          $docs = [Environment]::GetFolderPath('MyDocuments', 'DoNotVerify')
           $configuration = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'linphone'
           $package = (Resolve-Path package).Path
           python ci/windows-recording-qualification.py --package $package --profile $configuration --documents $docs --results recording-results 2>&1 | Tee-Object -FilePath recording-test.log

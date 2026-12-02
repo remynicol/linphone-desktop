@@ -194,6 +194,16 @@ def verify_mkv(path):
     verify_tones(samples)
 
 
+def check_x64(path):
+    with path.open("rb") as binary:
+        header = binary.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise RuntimeError(f"{path.name} is missing its Windows executable header")
+        binary.seek(int.from_bytes(header[60:64], "little"))
+        if binary.read(6) != b"PE\0\0\x64\x86":
+            raise RuntimeError(f"{path.name} is not a Windows x64 executable")
+
+
 def verify_windows_app(args):
     from pywinauto import Desktop
 
@@ -204,6 +214,10 @@ def verify_windows_app(args):
     )
     if not sdk_path:
         raise RuntimeError("The Windows archive does not contain the Linphone SDK DLL")
+    executable = args.package / "bin" / "linphone.exe"
+    check_x64(executable)
+    check_x64(sdk_path)
+    print("Verified Windows x64 executable and Linphone SDK DLL", flush=True)
     grammar = next(args.package.rglob("share/belr/grammars/vcard3_grammar.belr"), None)
     if not grammar:
         raise RuntimeError("The Windows archive does not contain the SDK grammar resources")
@@ -215,7 +229,6 @@ def verify_windows_app(args):
     configuration.parent.mkdir(parents=True, exist_ok=True)
     with configuration.open("x", encoding="utf-8") as output:
         output.write(config(port, automatically_record=True))
-    executable = args.package / "bin" / "linphone.exe"
     source = args.results / "tones.wav"
     tone_fixture(source)
     desktop = Desktop(backend="uia")
