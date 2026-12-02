@@ -322,6 +322,16 @@ def verify_windows_app(args):
             app_log = (args.results / "app.log").read_text(errors="replace").splitlines()
             for line in [line for line in app_log if interesting.search(line)][-40:]:
                 print(line, flush=True)
+            try:
+                for window in desktop.windows(process=app.pid):
+                    visible_names = sorted({
+                        control.window_text()
+                        for control in window.descendants()
+                        if control.is_visible() and control.window_text()
+                    })
+                    print(f"Visible controls in {window.window_text()!r}: {visible_names[:50]}", flush=True)
+            except Exception as diagnostic_error:
+                print(f"Could not inspect the application windows: {diagnostic_error}", flush=True)
             raise
         finally:
             if app.poll() is None:
