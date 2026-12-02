@@ -251,17 +251,24 @@ def verify_windows_app(args):
                 return re.search(rf":{port}\s+\*:\*\s+{app.pid}\s*$", result.stdout, re.M)
 
             await_event(peer.iterate, listener_ready, "the application's SIP socket")
-            for stop_at_button in (True, False):
+            # Exercise cold-start recording before depending on the call window.
+            for stop_at_button in (False, True):
                 before = set(documents.glob("*.mkv"))
                 call = peer.invite(port)
                 await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "the incoming call to connect")
                 connected = time.monotonic()
-                await_event(peer.iterate, lambda: controls("Stop recording"), "the automatic recording banner", 5)
-                await_event(peer.iterate, lambda: time.monotonic() - connected >= 5, "both audio segments")
-                buttons = controls("Stop recording")
-                if not buttons:
-                    raise RuntimeError("The recording banner did not stay visible")
+                await_event(
+                    peer.iterate,
+                    lambda: set(documents.glob("*.mkv")) - before,
+                    "the automatic recorder to create its output",
+                    5,
+                )
                 if stop_at_button:
+                    await_event(peer.iterate, lambda: controls("Stop recording"), "the automatic recording banner", 10)
+                await_event(peer.iterate, lambda: time.monotonic() - connected >= 5, "both audio segments")
+                if stop_at_button:
+                    if not controls("Stop recording"):
+                        raise RuntimeError("The recording banner did not stay visible")
                     options = await_event(
                         peer.iterate, lambda: controls("More options…"), "the call options menu", 5
                     )
@@ -306,8 +313,15 @@ def verify_windows_app(args):
                 (args.results / f"{case}.mkv").write_bytes(recorded.read_bytes())
                 print(f"PASS incoming automatic recording: {case}", flush=True)
         except Exception:
-            for window in desktop.windows(process=app.pid):
-                window.print_control_identifiers()
+            log.flush()
+            interesting = re.compile(
+                r"Call state changed|automatic recording|could not start|CallCore\] new|"
+                r"MKVRecorder:|Auto answered call",
+                re.IGNORECASE,
+            )
+            app_log = (args.results / "app.log").read_text(errors="replace").splitlines()
+            for line in [line for line in app_log if interesting.search(line)][-40:]:
+                print(line, flush=True)
             raise
         finally:
             if app.poll() is None:
