@@ -1,0 +1,52 @@
+name: Windows packaged recording check
+on:
+  push:
+    branches: [test/windows-recording-qualification]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  incoming-recording:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linphone-windows-stereo-x64
+          path: package
+          run-id: 46831654763
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install pywinauto==0.6.9
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot install pywinauto' }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot install FFmpeg' }
+          }
+      - name: Check auto recording and saved audio in two incoming calls
+        shell: pwsh
+        run: |
+          $docs = [Environment]::GetFolderPath('MyDocuments')
+          $configuration = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'linphone'
+          $package = (Resolve-Path package).Path
+          python ci/windows-recording-qualification.py --package $package --profile $configuration --documents $docs --results recording-results 2>&1 | Tee-Object -FilePath recording-test.log
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged recording check failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-packaged-recording-evidence
+          path: |
+            recording-test.log
+            recording-results/app.log
+            recording-results/button-stop.mkv
+            recording-results/hangup-stop.mkv
+          if-no-files-found: ignore
+          retention-days: 7
