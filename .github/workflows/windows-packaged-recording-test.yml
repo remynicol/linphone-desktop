@@ -33,6 +33,8 @@ jobs:
           }
       - name: Check auto recording and saved audio in two incoming calls
         shell: pwsh
+        env:
+          PYTHONUTF8: '1'
         run: |
           $docs = [Environment]::GetFolderPath('MyDocuments', 'DoNotVerify')
           $configuration = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'linphone'

@@ -233,17 +233,21 @@ def verify_windows_app(args):
         output.write(config(port, automatically_record=True))
     source = args.results / "tones.wav"
     tone_fixture(source)
-    desktop = Desktop(backend="uia")
+    native_desktop = Desktop(backend="win32")
+    accessible_desktop = Desktop(backend="uia")
 
     with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
         app = subprocess.Popen([executable, "--verbose"], cwd=executable.parent, stdout=log, stderr=subprocess.STDOUT)
         try:
+            def call_windows():
+                return native_desktop.windows(process=app.pid, title_re=r"^Linphone - Call with ", visible_only=True)
+
             def controls(name):
                 return [
                     control
-                    for window in desktop.windows(process=app.pid)
-                    for control in window.descendants()
-                    if control.window_text() == name and control.is_visible()
+                    for window in call_windows()
+                    for control in accessible_desktop.window(handle=window.handle).descendants(title=name)
+                    if control.is_visible()
                 ]
 
             def listener_ready():
@@ -325,10 +329,10 @@ def verify_windows_app(args):
             for line in [line for line in app_log if interesting.search(line)][-40:]:
                 print(line, flush=True)
             try:
-                for window in desktop.windows(process=app.pid):
+                for window in call_windows():
                     visible_names = sorted({
                         control.window_text()
-                        for control in window.descendants()
+                        for control in accessible_desktop.window(handle=window.handle).descendants(cache_enable=True)
                         if control.is_visible() and control.window_text()
                     })
                     print(f"Visible controls in {window.window_text()!r}: {visible_names[:50]}", flush=True)
