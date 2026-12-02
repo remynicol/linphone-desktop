@@ -487,11 +487,30 @@ static void openAutoAnsweredCallView(const QString &callId, bool retry) {
 	else qWarning() << "[CoreModel] Auto answered call" << callId << "not found in call list, no call view displayed";
 }
 
+void CoreModel::maybeStartAutomaticRecording(const std::shared_ptr<linphone::Call> &call) {
+	// Consume the first StreamsRunning event even when the preference is off.
+	// Opening the UI, resuming the call or renegotiating media cannot start it again.
+	if (mAutomaticRecordingPending.erase(call) == 0) return;
+
+	const auto settings = SettingsModel::getInstance();
+	const auto params = call->getParams();
+	const auto callLog = call->getCallLog();
+	if (!settings->getAutomaticallyRecordCallsEnabled() || settings->getDisableCallRecordings() ||
+	    call->getConference() || (callLog && callLog->wasConference()) ||
+	    !params || call->isRecording() || params->getRecordFile().empty())
+		return;
+
+	call->startRecording();
+	if (!call->isRecording()) lWarning() << log().arg("Could not start automatic call recording");
+}
+
 void CoreModel::onCallStateChanged(const std::shared_ptr<linphone::Core> &core,
                                    const std::shared_ptr<linphone::Call> &call,
                                    linphone::Call::State state,
                                    const std::string &message) {
 	lInfo() << log().arg("Call state changed") << call.get() << (int)state;
+	if (state == linphone::Call::State::StreamsRunning) maybeStartAutomaticRecording(call);
+	else if (state == linphone::Call::State::Released) mAutomaticRecordingPending.erase(call);
 #ifdef Q_OS_MACOS
 	if (state == linphone::Call::State::StreamsRunning && !mLocalNetworkWarningShown &&
 	    !core->localPermissionEnabled()) {
@@ -566,6 +585,7 @@ void CoreModel::onCallStatsUpdated(const std::shared_ptr<linphone::Core> &core,
 	emit callStatsUpdated(core, call, stats);
 }
 void CoreModel::onCallCreated(const std::shared_ptr<linphone::Core> &lc, const std::shared_ptr<linphone::Call> &call) {
+	mAutomaticRecordingPending.insert(call);
 	emit callCreated(call);
 }
 void CoreModel::onChatRoomRead(const std::shared_ptr<linphone::Core> &core,
@@ -614,6 +634,7 @@ void CoreModel::onGlobalStateChanged(const std::shared_ptr<linphone::Core> &core
                                      linphone::GlobalState gstate,
                                      const std::string &message) {
 	if (gstate == linphone::GlobalState::On) AccountModel::importFlexiApiSettingsUrls(core);
+	else if (gstate == linphone::GlobalState::Off) mAutomaticRecordingPending.clear();
 	emit globalStateChanged(core, gstate, message);
 }
 void CoreModel::onIsComposingReceived(const std::shared_ptr<linphone::Core> &core,

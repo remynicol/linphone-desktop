@@ -48,7 +48,7 @@ public:
 	void setSpeakerMuted(bool isMuted);
 	void setLocalVideoEnabled(bool enabled);
 	void setCameraEnabled(bool enabled);
-	void startRecording();
+	void toggleRecording();
 	void stopRecording();
 	void setRecordFile(const std::string &path);
 	void setInputAudioDevice(const std::shared_ptr<linphone::AudioDevice> &id);
@@ -104,7 +104,7 @@ signals:
 	void remoteVideoEnabledChanged(bool remoteVideoEnabled);
 	void cameraEnabledChanged(bool enalbed);
 	void localVideoEnabledChanged(bool enabled);
-	void recordingChanged(const std::shared_ptr<linphone::Call> &call, bool recording);
+	void recordingChanged(bool recording, const QString &savedFile);
 	void speakerVolumeGainChanged(float volume);
 	void microphoneVolumeGainChanged(float volume);
 	void inputAudioDeviceChanged(const std::string &id);
@@ -118,6 +118,7 @@ signals:
 private:
 	bool sendDtmf(QChar key);
 	void processDtmfQueue();
+	void startRecording();
 
 	QTimer mDurationTimer;
 	QTimer mMicroVolumeTimer;
