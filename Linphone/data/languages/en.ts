@@ -1600,6 +1600,16 @@
     </message>
     <message>
         <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
+        <source>settings_calls_separate_recording_channels_title</source>
+        <translation>Separate audio channels</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="81"/>
+        <source>settings_calls_separate_recording_channels_subtitle</source>
+        <translation>Your voice on the left, the remote voice on the right.</translation>
+    </message>
+    <message>
+        <location filename="../../view/Page/Layout/Settings/CallSettingsLayout.qml" line="79"/>
         <source>settings_calls_show_mic_speaker_vu_meter</source>
         <extracomment>&quot;Enable record/playback volume vu meters while in call&quot;</extracomment>
         <translation>Enable record/playback volume vu meters while in call</translation>
