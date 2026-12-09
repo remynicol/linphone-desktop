@@ -305,7 +305,7 @@ signals:
 	void lSetPaused(bool paused);
 	void lTransferCall(QString address);
 	void lTransferCallToAnother(QString uri);
-	void lStartRecording();
+	void lToggleRecording();
 	void lStopRecording();
 	void lCheckAuthenticationTokenSelected(const QString &token);
 	void lSkipZrtpAuthentication();

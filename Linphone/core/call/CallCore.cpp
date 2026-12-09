@@ -171,7 +171,7 @@ CallCore::CallCore(const std::shared_ptr<linphone::Call> &call) : QObject(nullpt
 	mPaused = mState == LinphoneEnums::CallState::Pausing || mState == LinphoneEnums::CallState::Paused ||
 	          mState == LinphoneEnums::CallState::PausedByRemote;
 
-	mRecording = callParams && callParams->isRecording();
+	mRecording = call->isRecording();
 	mRemoteRecording = call->getRemoteParams() && call->getRemoteParams()->isRecording();
 	auto settingsModel = SettingsModel::getInstance();
 	mMicrophoneVolume = call->getRecordVolume();
@@ -208,22 +208,21 @@ void CallCore::setSelf(QSharedPointer<CallCore> me) {
 	mCallModelConnection->makeConnectToCore(&CallCore::lSetCameraEnabled, [this](bool enabled) {
 		mCallModelConnection->invokeToModel([this, enabled]() { mCallModel->setCameraEnabled(enabled); });
 	});
-	mCallModelConnection->makeConnectToCore(&CallCore::lStartRecording, [this]() {
-		mCallModelConnection->invokeToModel([this]() { mCallModel->startRecording(); });
+	mCallModelConnection->makeConnectToCore(&CallCore::lToggleRecording, [this]() {
+		mCallModelConnection->invokeToModel([this]() { mCallModel->toggleRecording(); });
 	});
 	mCallModelConnection->makeConnectToCore(&CallCore::lStopRecording, [this]() {
 		mCallModelConnection->invokeToModel([this]() { mCallModel->stopRecording(); });
 	});
 	mCallModelConnection->makeConnectToModel(
-	    &CallModel::recordingChanged, [this](const std::shared_ptr<linphone::Call> &call, bool recording) {
-		    auto recordFile = QString::fromStdString(mCallModel->getRecordFile());
-		    mCallModelConnection->invokeToCore([this, recording, recordFile]() {
+	    &CallModel::recordingChanged, [this](bool recording, const QString &savedFile) {
+		    mCallModelConnection->invokeToCore([this, recording, savedFile]() {
 			    setRecording(recording);
-			    if (recording == false) {
+			    if (!savedFile.isEmpty()) {
 				    //: "Enregistrement terminé"
 				    Utils::showInformationPopup(tr("call_record_end_message"),
 				                                //: "L'appel a été enregistré dans le fichier : %1"
-				                                tr("call_record_saved_in_file_message").arg(recordFile), true,
+				                                tr("call_record_saved_in_file_message").arg(savedFile), true,
 				                                App::getInstance()->getOrCreateCallsWindow());
 			    }
 		    });
