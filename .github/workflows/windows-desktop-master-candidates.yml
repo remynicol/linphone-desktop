@@ -1,0 +1,179 @@
+name: Windows Desktop isolated master candidates
+on:
+  push:
+    branches: [ci/desktop-master-pair-qualification]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      STEREO_APP: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
+      RECORDER_APP: ded20913231e963e9bec5304d3f81144be72967d
+      STEREO_SDK: ce1c60438b388acf1078f7d4464554a1eb6dbd22
+      RECORDER_SDK: 4e86d2e699e731ad6c7657a103c39f3ccd8e589d
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      SCCACHE_CACHE_SIZE: 3G
+      SCCACHE_GHA_ENABLED: 'false'
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.STEREO_APP }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch exact independent SDK candidates
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          if ($LASTEXITCODE -ne 0) { throw "SDK initialization failed" }
+          git -C external/linphone-sdk fetch --tags https://github.com/remynicol/linphone-sdk.git $env:STEREO_SDK $env:RECORDER_SDK
+          if ($LASTEXITCODE -ne 0) { throw "Candidate SDK fetch failed" }
+          git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+      - uses: actions/setup-python@v5
+        id: build-python
+        with:
+          python-version: '3.12'
+      - name: Install CMake and Python dependencies
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:pythonLocation "python.exe"
+          & $python -m pip install cmake==3.31.6 pystache six graphviz meson ninja
+          if ($LASTEXITCODE -ne 0) { throw "Python dependencies failed" }
+          & $python -c "import pystache, six; print(pystache.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python import failed" }
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-nasm yasm
+            mingw-w64-x86_64-doxygen mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-graphviz
+            perl gawk patch sed gettext-devel intltool
+      - name: Configure MSYS2 paths
+        shell: pwsh
+        run: |
+          $root = "${{ steps.msys2.outputs.msys2-location }}".Replace("\", "/")
+          if (!(Test-Path "$root/usr/bin/bash.exe")) { throw "MSYS2 not found at $root" }
+          # MSYS sh can prepend /usr/bin to PATH. GNU coreutils link.exe is not
+          # a linker; it conflicts with the MSVC linker needed by Meson/dav1d.
+          $gnuLink = "$root/usr/bin/link.exe"
+          if (Test-Path -LiteralPath $gnuLink) {
+            Rename-Item -LiteralPath $gnuLink -NewName "gnu-link.exe"
+          }
+          if (Test-Path -LiteralPath $gnuLink) { throw "GNU link.exe conflict remains" }
+          "$root/usr/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+      # Qt setup selects its own Python; restore the build interpreter before CMake.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install sccache for MSVC
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: 'v0.16.0'
+      - name: Configure native compiler cache
+        shell: pwsh
+        run: |
+          "SCCACHE_DIR=$env:RUNNER_TEMP\linphone-sccache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SCCACHE_GHA_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          sccache --version
+          if ($LASTEXITCODE -ne 0) { throw "sccache not available" }
+      - name: Restore native compilation cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: windows-sccache-v1-vs2022-x64-qt6101-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-sccache-v1-vs2022-x64-qt6101-
+      - name: Start compiler cache
+        shell: pwsh
+        run: |
+          sccache --stop-server
+          sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw "sccache server startup failed" }
+          sccache --zero-stats
+      - name: Compile stereo and recorder UI independently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = "${{ steps.build-python.outputs.python-path }}".Replace("\", "/")
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $env:Path = "$scripts;$env:pythonLocation;$env:Path"
+          $link = (Get-Command link.exe -CommandType Application | Select-Object -First 1).Source
+          if ($link -notmatch '\\VC\\Tools\\MSVC\\') { throw "Unexpected linker: $link" }
+          $shellLink = sh -c 'command -v link'
+          if ($LASTEXITCODE -ne 0 -or $shellLink -notmatch 'VC/Tools/MSVC/') { throw "Unexpected linker inside MSYS shell: $shellLink" }
+          New-Item -ItemType Directory -Force candidate-evidence | Out-Null
+          $failure = $false
+          $cases = @(
+            @{ name='stereo'; app=$env:STEREO_APP; sdk=$env:STEREO_SDK },
+            @{ name='recorder'; app=$env:RECORDER_APP; sdk=$env:RECORDER_SDK }
+          )
+          foreach ($case in $cases) {
+            $name = $case.name
+            $status = 'failed'
+            try {
+              git -c submodule.recurse=false checkout --detach $case.app
+              if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $case.app) { throw "Wrong app checkout for $name" }
+              git -C external/linphone-sdk checkout --detach $case.sdk
+              if ($LASTEXITCODE -ne 0 -or (git -C external/linphone-sdk rev-parse HEAD) -ne $case.sdk) { throw "Wrong SDK checkout for $name" }
+              git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+              if ($LASTEXITCODE -ne 0) { throw "Submodule checkout failed for $name" }
+              Write-Host "Candidate ${name}: app=$($case.app) sdk=$($case.sdk)"
+              cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF 2>&1 | Tee-Object -FilePath "candidate-evidence/$name-configure.log"
+              if ($LASTEXITCODE -ne 0) { throw "Configure failed for $name" }
+              cmake --build b --target Linphone --config RelWithDebInfo --parallel 4 2>&1 | Tee-Object -FilePath "candidate-evidence/$name-build.log"
+              if ($LASTEXITCODE -ne 0) { throw "Build or link failed for $name" }
+              $status = 'configured, compiled and linked'
+            } catch {
+              $failure = $true
+              Write-Warning $_
+            } finally {
+              "Candidate $name : $status (Desktop $($case.app), SDK $($case.sdk))" | Tee-Object -FilePath "candidate-evidence/$name-result.txt" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+            }
+          }
+          if ($failure) { throw 'At least one independent candidate did not build' }
+      - name: Native cache statistics
+        if: always() && steps.native-cache.outcome == 'success'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          sccache --stop-server
+          exit 0
+      - name: Save native cache even after a build failure
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-master-candidates-evidence
+          path: candidate-evidence/
+          if-no-files-found: ignore
+          retention-days: 10
