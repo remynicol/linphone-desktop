@@ -29,6 +29,7 @@
 #include <QThread>
 #include <QTimer>
 #include <linphone++/linphone.hh>
+#include <unordered_set>
 
 #include "model/account/AccountManager.hpp"
 #include "model/auth/OIDCModel.hpp"
@@ -114,7 +115,9 @@ private:
 	bool mStarted = false;
 	bool mCheckVersionRequestedByUser = false;
 	bool mLocalNetworkWarningShown = false;
+	std::unordered_set<std::shared_ptr<linphone::Call>> mAutomaticRecordingPending;
 
+	void maybeStartAutomaticRecording(const std::shared_ptr<linphone::Call> &call);
 	void setPathBeforeCreation();
 	void setPathAfterStart();
 
