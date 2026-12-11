@@ -494,11 +494,12 @@ void CoreModel::maybeStartAutomaticRecording(const std::shared_ptr<linphone::Cal
 		    const auto callLog = call->getCallLog();
 		    return settings->getAutomaticallyRecordCallsEnabled() && !settings->getDisableCallRecordings() &&
 		           !call->getConference() && (!callLog || !callLog->wasConference()) && params &&
-		           !call->isRecording() && !params->getRecordFile().empty();
+		           !params->isRecording() && !params->getRecordFile().empty();
 	    },
 	    [this, &call]() {
 		    call->startRecording();
-		    if (!call->isRecording()) lWarning() << log().arg("Could not start automatic call recording");
+		    const auto params = call->getParams();
+		    if (!params || !params->isRecording()) lWarning() << log().arg("Could not start automatic call recording");
 	    });
 }
 
