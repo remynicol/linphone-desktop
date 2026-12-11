@@ -19,10 +19,15 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 74); do
             remaining=0
-            for run in 48823057744; do
+            for run in 48834408837; do
               status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
               echo "Package run $run: $status"
-              if [ "$status" != completed ]; then remaining=1; fi
+              if [ "$status" != completed ]; then
+                remaining=1
+              else
+                conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion)"
+                test "$conclusion" = success || { echo "Exact package run $run concluded: $conclusion"; exit 1; }
+              fi
             done
             if [ "$remaining" = 0 ]; then exit 0; fi
             sleep 90
@@ -39,7 +44,7 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-22.04
-            run: 48823057744
+            run: 48834408837
             artifact: linphone-desktop-stereo-current-linux-X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
