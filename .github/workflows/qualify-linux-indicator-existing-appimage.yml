@@ -261,6 +261,79 @@ jobs:
 
 
 
+          def linux_ui_probe():
+              import json
+              import pyatspi
+              from gi.repository import Atspi
+
+              _, _, pid, operation, *labels = sys.argv
+              norm = lambda value: "".join(c for c in value.casefold() if c.isalnum())
+              wanted = {norm(label) for label in labels}
+              desk = pyatspi.Registry.getDesktop(0)
+              roots = [desk.getChildAtIndex(i) for i in range(desk.childCount)]
+              stack = [node for node in roots if node is not None and
+                       Atspi.Accessible.get_process_id(node) == int(pid)]
+              seen = []
+              visited = 0
+              while stack and visited < 5000:
+                  node = stack.pop()
+                  visited += 1
+                  if node is None:
+                      continue
+                  try:
+                      state = node.getState()
+                      if state.contains(pyatspi.STATE_DEFUNCT):
+                          continue
+                      stack.extend(node.getChildAtIndex(i) for i in range(node.childCount))
+                      if not state.contains(pyatspi.STATE_SHOWING):
+                          continue
+                      names = [node.name] if node.name else []
+                      for item in node.getAttributes():
+                          key, _, value = item.partition(":")
+                          if key in {"id", "automation-id", "object-name"} and value:
+                              names.append(value)
+                      if operation == "list":
+                          seen.extend(names)
+                      elif any(norm(name) in wanted for name in names):
+                          if operation == "match":
+                              print(json.dumps(True))
+                              return
+                          try:
+                              acts = node.queryAction()
+                              for i in range(acts.nActions):
+                                  if acts.getName(i).casefold() in {"click", "press", "activate"} and acts.doAction(i):
+                                      print(json.dumps(True))
+                                      return
+                          except NotImplementedError:
+                              pass
+                          ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                          if ext.width <= 0 or ext.height <= 0:
+                              continue
+                          pyatspi.Registry.generateMouseEvent(ext.x + ext.width // 2, ext.y + ext.height // 2, "b1c")
+                          print(json.dumps(True))
+                          return
+                  except (RuntimeError, LookupError, TypeError):
+                      continue
+              print(json.dumps(sorted(set(seen)) if operation == "list" else False))
+
+
+          def linux_ui(pid, operation, *labels):
+              import json
+              clean_env = os.environ.copy()
+              clean_env.pop("LD_LIBRARY_PATH", None)
+              clean_env.pop("LD_PRELOAD", None)
+              script = str(Path(__file__).resolve())
+              try:
+                  result = subprocess.run(["/usr/bin/python3", script, "--a11y", str(pid), operation, *labels],
+                                          capture_output=True, text=True, env=clean_env, timeout=3)
+              except subprocess.TimeoutExpired:
+                  print("AT-SPI query timed out", flush=True)
+                  return [] if operation == "list" else False
+              if result.returncode:
+                  raise RuntimeError(f"Clean AT-SPI process exited {result.returncode}: {result.stderr[-3000:]}")
+              return json.loads(result.stdout)
+
+
           class DesktopUI:
               def __init__(self, process):
                   self.pid = process.pid
@@ -315,6 +388,8 @@ jobs:
                               continue
 
               def matching(self, *labels):
+                  if sys.platform == "linux":
+                      return labels if linux_ui(self.pid, "match", *labels) else None
                   def normalized(value):
                       return "".join(ch for ch in value.casefold() if ch.isalnum())
                   wanted = {normalized(x) for x in labels}
@@ -324,6 +399,10 @@ jobs:
                   return None
 
               def click(self, node):
+                  if sys.platform == "linux":
+                      if not linux_ui(self.pid, "click", *node):
+                          raise RuntimeError(f"Matching Linux recorder control did not accept action: {node!r}")
+                      return
                   if os.name == "nt":
                       node.click_input()
                   elif sys.platform == "darwin":
@@ -345,8 +424,8 @@ jobs:
                       pyatspi.Registry.generateMouseEvent(ext.x + ext.width // 2, ext.y + ext.height // 2, "b1c")
 
               def evidence(self, directory, label):
-                  (directory / f"{label}-a11y.txt").write_text(
-                      "\n".join(sorted({name for name, _ in self.nodes()})), encoding="utf-8")
+                  names = linux_ui(self.pid, "list") if sys.platform == "linux" else sorted({name for name, _ in self.nodes()})
+                  (directory / f"{label}-a11y.txt").write_text("\n".join(names), encoding="utf-8")
                   try:
                       if os.name == "nt":
                           from PIL import ImageGrab
@@ -412,7 +491,7 @@ jobs:
               source = args.results / "tones.wav"
               tone_fixture(source)
               with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
-                  app = subprocess.Popen([executable, "--verbose"], cwd=executable.parent, env=env,
+                  app = subprocess.Popen([executable, "--verbose"], cwd=(root / "usr" if sys.platform == "linux" else executable.parent), env=env,
                                          stdout=log, stderr=subprocess.STDOUT)
                   ui = None
                   try:
@@ -429,7 +508,8 @@ jobs:
                                                        capture_output=True, text=True, timeout=5)
                               return listing.returncode == 0
                           return any(line.split()[1].endswith(f":{port:04X}")
-                                     for line in Path("/proc/net/udp").read_text().splitlines()[1:])
+                                     for table in (Path("/proc/net/udp"), Path("/proc/net/udp6")) if table.is_file()
+                                 for line in table.read_text().splitlines()[1:])
 
                       def captures():
                           return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
@@ -510,6 +590,9 @@ jobs:
 
 
           if __name__ == "__main__":
+              if len(sys.argv) > 1 and sys.argv[1] == "--a11y":
+                  linux_ui_probe()
+                  sys.exit(0)
               parser = argparse.ArgumentParser(description=__doc__)
               for name in ("package", "profile", "documents", "results"):
                   parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
@@ -521,6 +604,8 @@ jobs:
               finally:
                   faulthandler.cancel_dump_traceback_later()
           PY
+          env -u LD_LIBRARY_PATH /usr/bin/python3 -m py_compile qualify.py
+          env -u LD_LIBRARY_PATH /usr/bin/python3 -c "import pyatspi; from gi.repository import Atspi"
       - name: Real SIP and recorder controls on Linux
         shell: bash
         run: |
