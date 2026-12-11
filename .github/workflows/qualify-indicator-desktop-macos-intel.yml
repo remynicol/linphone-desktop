@@ -121,13 +121,13 @@ jobs:
           export PATH="$QT_ROOT_DIR/bin:$PATH"
           test "$(uname -m)" = x86_64
           xcrun lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch x86_64
-          compiler_cache=()
+          # macOS Bash 3.2 with nounset cannot expand an empty array.
+          configure_args=(-DCMAKE_BUILD_TYPE=Release)
           if command -v ccache >/dev/null; then
-            compiler_cache=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+            configure_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
           fi
           platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=x86_64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            "${compiler_cache[@]}" \
+          cmake -S . -B build -G Ninja "${configure_args[@]}" \
             "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
             "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
             -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
