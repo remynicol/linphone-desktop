@@ -80,9 +80,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags origin 35a6606a71d41d616109b4d3cb0f21ab8b020134
+          git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
           mkdir -p evidence
-          git show 35a6606a71d41d616109b4d3cb0f21ab8b020134:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
+          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
           git diff -- Linphone/model/call/CallModel.cpp Linphone/core/call/CallCore.cpp Linphone/model/tool/ToolModel.cpp > evidence/camera-compatibility.diff
           test -s evidence/camera-compatibility.diff
 
