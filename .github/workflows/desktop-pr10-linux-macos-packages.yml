@@ -1,0 +1,183 @@
+name: Desktop PR 10 Linux and macOS test builds
+on:
+  push:
+    branches: [ci/desktop-master-pr10-distributables]
+permissions:
+  contents: read
+
+env:
+  APP_SHA: 184d47b92b8f088b19624a1b11759c6b9bc8c052
+  SDK_SHA: dde596165b4d1b914d1ca6e1a453a73b82332e25
+  CCACHE_MAXSIZE: 2G
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: Linux x86_64
+            host: linux
+            arch: linux_gcc_64
+          - os: macos-15
+            label: macOS Apple Silicon
+            host: mac
+            arch: clang_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch and verify exact official sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:external/linphone-sdk)" = "$SDK_SHA"
+          git config submodule.linphone-sdk.url https://github.com/BelledonneCommunications/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
+          git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ccache ninja-build pkg-config doxygen graphviz nasm yasm intltool gettext meson wget file patchelf squashfs-tools libfuse2 libssl-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-cursor-dev libxcb-util-dev libxcb-keysyms1-dev libxcb-image0-dev libxcb-render-util0-dev libxcb-icccm4-dev libxcb-xinerama0-dev libasound2-dev libpulse-dev libv4l-dev libudev-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev libgtk-3-dev libsecret-1-dev uuid-dev xvfb xauth
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install ccache ninja pkg-config doxygen graphviz nasm yasm gettext meson
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build dependencies
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja meson
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: desktop-pr10-${{ matrix.os }}-qt6101-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: desktop-pr10-${{ matrix.os }}-qt6101-ccache-v1-
+
+      - name: Configure and compile exact candidate
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$RUNNER_TEMP/linphone-ccache"
+          mkdir -p evidence
+          printf 'Desktop=%s\nSDK=%s\nRunner=%s\nArchitecture=%s\nQt=6.10.1\n' "$(git rev-parse HEAD)" "$(git -C external/linphone-sdk rev-parse HEAD)" "$RUNNER_OS" "$(uname -m)" > evidence/build-provenance.txt
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          platform=(-DENABLE_APP_PACKAGING=ON)
+          if [ "$RUNNER_OS" = macOS ]; then
+            platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=arm64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
+            "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
+            -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
+            -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF \
+            -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF \
+            -DENABLE_UPDATE_CHECK=OFF -DENABLE_V4L=OFF "${platform[@]}" 2>&1 | tee evidence/configure.log
+          cmake --build build --parallel 4 2>&1 | tee evidence/build.log
+
+      - name: Create and inspect Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          image="$(find build/OUTPUT/Packages -name '*.AppImage' -type f -print -quit)"
+          test -n "$image" && test -s "$image"
+          mkdir -p dist
+          cp "$image" dist/Linphone-PR10-linux-x86_64.AppImage
+          chmod +x dist/Linphone-PR10-linux-x86_64.AppImage
+          (
+            cd "$RUNNER_TEMP"
+            "$GITHUB_WORKSPACE/dist/Linphone-PR10-linux-x86_64.AppImage" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            file squashfs-root/usr/bin/linphone | grep -q 'x86-64'
+            test -n "$(find squashfs-root -name 'libQt6Core.so*' -print -quit)"
+          )
+          echo 'AppImage extracted successfully; executable architecture and bundled Qt checked.' >> evidence/build-provenance.txt
+          (cd dist && sha256sum *.AppImage > SHA256SUMS)
+          cp evidence/build-provenance.txt dist/
+
+      - name: Create and inspect macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          app="$(find build/OUTPUT -type d -name 'Linphone.app' -print -quit)"
+          test -n "$app"
+          exe="$app/Contents/MacOS/linphone"
+          test -x "$exe"
+          file "$exe" | grep -q arm64
+          test -d "$app/Contents/Frameworks/QtCore.framework"
+          otool -L "$exe" | tee evidence/macho-dependencies.txt
+          mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
+          ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-source/Applications"
+          dmg="$GITHUB_WORKSPACE/dist/Linphone-PR10-macos-arm64.dmg"
+          hdiutil create -quiet -volname 'Linphone PR 10' -srcfolder "$RUNNER_TEMP/dmg-source" -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
+          test -x "$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents/MacOS/linphone"
+          printf '%s\n' 'DMG verified and mounted; app executable and bundled Qt checked.' 'Apple Silicon only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
+          (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
+          cp evidence/build-provenance.txt dist/
+
+      - name: Save compiler cache
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Upload downloadable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-pr10-${{ matrix.host }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-pr10-${{ matrix.host }}-evidence
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 14
