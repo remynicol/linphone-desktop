@@ -92,7 +92,9 @@ jobs:
           doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
           test -x "$doxygen_bin"
           xcrun lipo "$doxygen_bin" -verify_arch x86_64
-          "$doxygen_bin" --version | grep -Fx '1.18.0'
+          doxygen_version="$("$doxygen_bin" --version)"
+          printf 'Doxygen version: %s\n' "$doxygen_version"
+          test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
           dirname "$doxygen_bin" >> "$GITHUB_PATH"
 
       - name: Apply exact CI-only camera compatibility
