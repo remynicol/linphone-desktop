@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CAMERA_FIX: 35a6606a71d41d616109b4d3cb0f21ab8b020134
+  CAMERA_FIX: 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
   APP_SHA: a3df1b48494d98499f4feeb67c9b8130242a7c78
   SDK_SHA: 263c36519097710c8cd60526c87787bbe372ba8d
   CCACHE_MAXSIZE: 2G
@@ -47,14 +47,6 @@ jobs:
           git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
           git -C external/linphone-sdk submodule update --init --recursive --jobs 4
 
-      - name: Install macOS build dependencies
-        if: runner.os == 'macOS'
-        run: |
-          test "$(uname -m)" = x86_64
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install ccache ninja pkg-config doxygen graphviz nasm yasm gettext meson
-          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
-
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.10.1'
@@ -69,7 +61,36 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python build dependencies
-        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja meson
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
+
+      - name: Install bounded macOS Intel prerequisites
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = x86_64
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
+          command -v pkg-config || brew install pkgconf
+          command -v nasm || brew install nasm
+          command -v yasm || brew install yasm
+          brew list --versions gettext >/dev/null 2>&1 || brew install gettext
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          dir="$RUNNER_TEMP/qual-doxygen"
+          archive="$dir/doxygen-1.18.0-mac-intel.zip"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0-mac-intel.zip -o "$archive"
+          printf '%s  %s\n' 8045d72f6f900fd430042339c1493d6eefcc85a7f990361fb57685682f16a2f9 "$archive" | shasum -a 256 -c -
+          ditto -x -k "$archive" "$dir/extracted"
+          doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
+          test -x "$doxygen_bin"
+          xcrun lipo "$doxygen_bin" -verify_arch x86_64
+          doxygen_version="$("$doxygen_bin" --version)"
+          printf 'Doxygen version: %s\n' "$doxygen_version"
+          test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
+          dirname "$doxygen_bin" >> "$GITHUB_PATH"
 
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
@@ -99,10 +120,14 @@ jobs:
           { git diff --ignore-submodules=all --name-only; git diff --ignore-submodules=all | sha256sum; } >> evidence/build-provenance.txt
           export PATH="$QT_ROOT_DIR/bin:$PATH"
           test "$(uname -m)" = x86_64
-          lipo -verify_arch x86_64 "$QT_ROOT_DIR/lib/QtCore.framework/QtCore"
+          xcrun lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch x86_64
+          compiler_cache=()
+          if command -v ccache >/dev/null; then
+            compiler_cache=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          fi
           platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=x86_64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "${compiler_cache[@]}" \
             "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
             "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
             -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
@@ -122,7 +147,7 @@ jobs:
           test -n "$app"
           exe="$app/Contents/MacOS/linphone"
           test -x "$exe"
-          lipo -verify_arch x86_64 "$exe"
+          xcrun lipo "$exe" -verify_arch x86_64
           test -d "$app/Contents/Frameworks/QtCore.framework"
           otool -L "$exe" | tee evidence/macho-dependencies.txt
           mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
@@ -191,20 +216,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Prepare audio verification tools
+        timeout-minutes: 5
+        run: |
+          set -euxo pipefail
+          # Intel Homebrew does not provide current bottles on this runner.
+          dir="$RUNNER_TEMP/qual-ffmpeg"
+          mkdir -p "$dir"
+          base="https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1"
+          fetch_audio_tool() {
+            local name="$1" digest="$2" archive="$dir/$1.gz"
+            curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+              "$base/$name-darwin-x64.gz" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+            gzip -dc "$archive" > "$dir/$name"
+            chmod 755 "$dir/$name"
+          }
+          fetch_audio_tool ffmpeg 929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106
+          fetch_audio_tool ffprobe d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186
+          "$dir/ffmpeg" -version
+          "$dir/ffprobe" -version
+          echo "$dir" >> "$GITHUB_PATH"
       - name: Mount exact Intel app and set up tools
         shell: bash
         run: |
           set -euxo pipefail
           test "$(uname -m)" = x86_64
           python -m pip install pyobjc-framework-Quartz
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg; fi
           cd package
           shasum -c SHA256SUMS
           dmg=$(find . -type f -name '*.dmg' -print -quit)
           test -n "$dmg"
           mkdir "$RUNNER_TEMP/indicator-intel-dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/indicator-intel-dmg" "$dmg"
-          lipo -verify_arch x86_64 "$RUNNER_TEMP/indicator-intel-dmg/Linphone.app/Contents/MacOS/linphone"
+          xcrun lipo "$RUNNER_TEMP/indicator-intel-dmg/Linphone.app/Contents/MacOS/linphone" -verify_arch x86_64
       - name: Prepare the same real-call UI qualification on each platform
         shell: bash
         run: |
