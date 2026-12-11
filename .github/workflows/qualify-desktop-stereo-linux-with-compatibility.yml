@@ -455,14 +455,18 @@ jobs:
           chmod +x "$image"
           "$image" --appimage-extract >/dev/null
           root="$PWD/squashfs-root"
-          sdk="$(find "$root" -name 'liblinphone.so' -print -quit)"
-          test -n "$sdk"
-          export LD_LIBRARY_PATH="$root/usr/lib:$root/usr/lib/x86_64-linux-gnu"
+          mapfile -d '' -t candidates < <(find "$root/usr/lib" -type f -name 'liblinphone.so.*' -print0)
+          if ((${#candidates[@]} != 1)); then printf 'Expected one packaged SDK ELF, got %s\n' "${#candidates[@]}" >&2; exit 1; fi
+          sdk="${candidates[0]}"
+          readelf -h "$sdk" > /dev/null
+          printf 'Packaged SDK: %s\n' "$sdk"
           export QT_QPA_PLATFORM=xcb
           pulseaudio --start
           home="$RUNNER_TEMP/test-home"
           mkdir -p "$home/Documents"
-          dbus-run-session -- xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/qualify.py" \
+          dbus-run-session -- xvfb-run -a env APPDIR="$root" QT_QUICK_BACKEND=software \
+            LD_LIBRARY_PATH="$root/usr/lib:$root/usr/lib/x86_64-linux-gnu" \
+            /usr/bin/python3 "$GITHUB_WORKSPACE/qualify.py" \
             --executable "$root/AppRun" --sdk "$sdk" --resources "$root" \
             --profile "$home/.config/linphone" --home "$home" --documents "$home/Documents" \
             --mode "$MODE" --results "$GITHUB_WORKSPACE/results" 2>&1 | tee "$GITHUB_WORKSPACE/recording.log"
