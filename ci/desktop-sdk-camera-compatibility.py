@@ -34,7 +34,7 @@ changes = [
         (b"params->enableCamera(", b"params->enableSendingCameraStream(", 3),
         (b"params->cameraEnabled(", b"params->sendingCameraStreamEnabled(", 4),
     ]),
-    (TOOL_MODEL, "3db711e0f41803626d8084abd5ff88aee5aa28", [
+    (TOOL_MODEL, "3db711e0f41803626d8084abd5ff88a88ea5aa28", [
         (b"params->enableCamera(", b"params->enableSendingCameraStream(", 1),
     ]),
     (CALL_CORE, CORE_BLOBS[app], [
