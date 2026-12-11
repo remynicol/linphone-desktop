@@ -365,10 +365,19 @@ jobs:
                           return re.search(rf":{port}(?:\s|$)", table, re.M)
                       await_event(peer.iterate, listener_ready, "application SIP socket")
                       call = peer.invite(port)
-                      answer = await_event(peer.iterate, lambda: controls(app.pid, ["Accept the call", "Accept call", "Answer", "Answer call",
-                                           "acceptCallButton", "Accept", "Accepter l'appel", "Décrocher", "Accepter"]),
-                                           "manual call acceptance control", 15)
-                      answer()
+                      # The hosted runner does not expose the incoming toast to UIA.
+                      # Answer via the packaged app's supported single-instance CLI, not the peer's SDK.
+                      await_event(peer.iterate, lambda: "ringing for 1 seconds" in
+                                  (args.results / "app.log").read_text(errors="replace"),
+                                  "incoming local SIP call ringing in main process", 12)
+                      result = subprocess.run([args.executable, "accept"], cwd=args.executable.parent, env=env,
+                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
+                      if result.returncode:
+                          raise RuntimeError(f"Linphone CLI returned {result.returncode}: {result.stdout!r}")
+                      await_event(peer.iterate, lambda: "Detecting cli command: `accept`" in
+                                  (args.results / "app.log").read_text(errors="replace"),
+                                  "primary app acknowledged the accept IPC command", 8)
+                      print("Local SIP accepted through packaged app CLI; incoming popup UI not tested", flush=True)
                       await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
