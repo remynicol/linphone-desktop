@@ -52,7 +52,7 @@ CallModel::CallModel(const std::shared_ptr<linphone::Call> &call, QObject *paren
 	// Refresh the local recorder status on call-state notifications for this call.
 	connect(CoreModel::getInstance().get(), &CoreModel::callStateChanged, this,
 	        [this](const std::shared_ptr<linphone::Core> &, const std::shared_ptr<linphone::Call> &changedCall) {
-		        if (changedCall == mMonitor) emit recordingChanged(changedCall->isRecording(), {});
+		        if (changedCall == mMonitor) emit recordingChanged(changedCall->isLocalRecordingActive(), {});
 	        });
 
 	auto state = call->getState();
@@ -209,22 +209,22 @@ void CallModel::setCameraEnabled(bool enabled) {
 void CallModel::startRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
 	mMonitor->startRecording();
-	const bool recording = mMonitor->isRecording();
+	const bool recording = mMonitor->isLocalRecordingActive();
 	if (!recording) lWarning() << log().arg("Could not start call recording");
 	emit recordingChanged(recording, {});
 }
 
 void CallModel::toggleRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
-	if (mMonitor->isRecording()) stopRecording();
+	if (mMonitor->isLocalRecordingActive()) stopRecording();
 	else if (mMonitor->getState() == linphone::Call::State::StreamsRunning) startRecording();
 }
 
 void CallModel::stopRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
-	const bool wasRecording = mMonitor->isRecording();
+	const bool wasRecording = mMonitor->isLocalRecordingActive();
 	mMonitor->stopRecording();
-	const bool recording = mMonitor->isRecording();
+	const bool recording = mMonitor->isLocalRecordingActive();
 	emit recordingChanged(recording, wasRecording && !recording ? QString::fromStdString(getRecordFile()) : QString{});
 }
 
