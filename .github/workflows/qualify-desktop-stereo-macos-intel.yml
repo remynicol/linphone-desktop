@@ -1,0 +1,581 @@
+name: Desktop stereo build and local SIP on macOS Intel
+on:
+  push:
+    branches: [ci/stereo-desktop-current-macos-intel]
+permissions:
+  contents: read
+
+env:
+  APP_SHA: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
+  SDK_SHA: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+  CCACHE_MAXSIZE: 2G
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26-intel
+            label: macOS Intel x86_64
+            host: mac
+            arch: clang_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch and verify exact official sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:external/linphone-sdk)" = "dde596165b4d1b914d1ca6e1a453a73b82332e25"
+          git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          git -C external/linphone-sdk fetch origin "$SDK_SHA"
+          git -C external/linphone-sdk checkout --detach "$SDK_SHA"
+          test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
+          git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ccache ninja-build pkg-config doxygen graphviz nasm yasm intltool gettext meson wget file patchelf squashfs-tools libfuse2 libssl-dev libglew-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-cursor-dev libxcb-util-dev libxcb-keysyms1-dev libxcb-image0-dev libxcb-render-util0-dev libxcb-icccm4-dev libxcb-xinerama0-dev libasound2-dev libpulse-dev libv4l-dev libudev-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev libgtk-3-dev libsecret-1-dev uuid-dev xvfb xauth
+
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = x86_64
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install ccache ninja pkg-config doxygen graphviz nasm yasm gettext meson
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build dependencies
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja meson
+
+      - name: Apply exact CI-only camera compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin a85305a1b49ff516f9aa71f8ba3a4679bacb2395
+          mkdir -p evidence
+          git show a85305a1b49ff516f9aa71f8ba3a4679bacb2395:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
+          git diff -- Linphone/model/call/CallModel.cpp > evidence/camera-compatibility.diff
+          test -s evidence/camera-compatibility.diff
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: desktop-stereo-current-${{ matrix.os }}-qt6101-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: desktop-stereo-current-${{ matrix.os }}-qt6101-ccache-v1-
+
+      - name: Configure and compile exact candidate
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$RUNNER_TEMP/linphone-ccache"
+          mkdir -p evidence
+          printf 'Desktop=%s\nSDK=%s\nRunner=%s\nArchitecture=%s\nQt=6.10.1\n' "$(git rev-parse HEAD)" "$(git -C external/linphone-sdk rev-parse HEAD)" "$RUNNER_OS" "$(uname -m)" > evidence/build-provenance.txt
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          lipo -verify_arch x86_64 "$QT_ROOT_DIR/lib/QtCore.framework/QtCore"
+          platform=(-DENABLE_APP_PACKAGING=ON)
+          if [ "$RUNNER_OS" = macOS ]; then
+            platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=x86_64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
+            "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
+            -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
+            -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF \
+            -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF \
+            -DENABLE_UPDATE_CHECK=OFF -DENABLE_V4L=OFF "${platform[@]}" 2>&1 | tee evidence/configure.log
+          cmake --build build --parallel 4 2>&1 | tee evidence/build.log
+
+      - name: Create and inspect Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          image="$(find build/OUTPUT/Packages -name '*.AppImage' -type f -print -quit)"
+          test -n "$image" && test -s "$image"
+          mkdir -p dist
+          cp "$image" dist/Linphone-stereo-linux-x86_64.AppImage
+          chmod +x dist/Linphone-stereo-linux-x86_64.AppImage
+          (
+            cd "$RUNNER_TEMP"
+            "$GITHUB_WORKSPACE/dist/Linphone-stereo-linux-x86_64.AppImage" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            file squashfs-root/usr/bin/linphone | grep -q 'x86-64'
+            test -n "$(find squashfs-root -name 'libQt6Core.so*' -print -quit)"
+          )
+          echo 'AppImage extracted successfully; executable architecture and bundled Qt checked.' >> evidence/build-provenance.txt
+          (cd dist && sha256sum *.AppImage > SHA256SUMS)
+          cp evidence/build-provenance.txt evidence/camera-compatibility.txt evidence/camera-compatibility.diff dist/
+
+      - name: Create and inspect macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          app="$(find build/OUTPUT -type d -name 'Linphone.app' -print -quit)"
+          test -n "$app"
+          exe="$app/Contents/MacOS/linphone"
+          test -x "$exe"
+          file "$exe" | grep -q x86_64
+          test -d "$app/Contents/Frameworks/QtCore.framework"
+          otool -L "$exe" | tee evidence/macho-dependencies.txt
+          mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
+          ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-source/Applications"
+          dmg="$GITHUB_WORKSPACE/dist/Linphone-stereo-macos-x86_64.dmg"
+          hdiutil create -quiet -volname 'Linphone PR 10' -srcfolder "$RUNNER_TEMP/dmg-source" -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
+          test -x "$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents/MacOS/linphone"
+          printf '%s\n' 'DMG verified and mounted; app executable and bundled Qt checked.' 'Intel (x86_64) only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
+          (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
+          cp evidence/build-provenance.txt dist/
+
+      - name: Save compiler cache
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Upload downloadable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-stereo-current-${{ matrix.host }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-stereo-current-${{ matrix.host }}-evidence
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Record synthetic SIP calls on the packaged Intel application
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if ! command -v ffprobe || ! command -v ffmpeg; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+          fi
+          cat >"$RUNNER_TEMP/qualify.py" <<'PY'
+          """Verify automatic recording in a packaged Windows desktop application."""
+          
+          import argparse
+          import array
+          import ctypes
+          import faulthandler
+          import math
+          import os
+          from pathlib import Path
+          import re
+          import socket
+          import subprocess
+          import time
+          import wave
+          import sys
+          import plistlib
+          
+          
+          POINTER = ctypes.c_void_p
+          STRING = ctypes.c_char_p
+          INT = ctypes.c_int
+          BOOL = ctypes.c_ubyte
+          STREAMS_RUNNING = 8
+          PAUSED = 10
+          SAMPLE_RATE = 8000
+          
+          
+          def load_sdk(path):
+              if os.name == "nt":
+                  # Keep the DLL search path active for the lifetime of the test process.
+                  dll_directory = os.add_dll_directory(str(path.parent))
+              else:
+                  dll_directory = None
+              sdk = ctypes.CDLL(str(path))
+              sdk.dll_directory = dll_directory
+              signatures = {
+                  "linphone_factory_get": (POINTER,),
+                  "linphone_factory_create_core_3": (POINTER, POINTER, STRING, STRING, POINTER),
+                  "linphone_core_set_use_files": (None, POINTER, BOOL),
+                  "linphone_core_set_play_file": (None, POINTER, STRING),
+                  "linphone_core_enable_video_capture": (None, POINTER, BOOL),
+                  "linphone_core_enable_video_display": (None, POINTER, BOOL),
+                  "linphone_core_start": (INT, POINTER),
+                  "linphone_core_stop": (None, POINTER),
+                  "linphone_core_unref": (None, POINTER),
+                  "linphone_core_iterate": (None, POINTER),
+                  "linphone_core_get_calls": (POINTER, POINTER),
+                  "linphone_core_invite": (POINTER, POINTER, STRING),
+                  "linphone_call_get_state": (INT, POINTER),
+                  "linphone_call_pause": (INT, POINTER),
+                  "linphone_call_resume": (INT, POINTER),
+                  "linphone_call_terminate": (INT, POINTER),
+              }
+              for name, (return_type, *arguments) in signatures.items():
+                  function = getattr(sdk, name)
+                  function.restype = return_type
+                  function.argtypes = arguments
+              return sdk
+          
+          
+          def config(port, automatically_record=False, stereo=False):
+              return f"""[sip]
+          sip_port={port}
+          sip_tcp_port=0
+          sip_tls_port=0
+          guess_hostname=0
+          contact=sip:qualification@127.0.0.1
+          use_ipv6=0
+          
+          [video]
+          enabled=0
+          automatically_accept=0
+          automatically_initiate=0
+          
+          [net]
+          force_ice_disablement=1
+          
+          [storage]
+          uri=null
+          call_logs_db_uri=null
+          friends_db_uri=null
+          zrtp_secrets_db_uri=null
+          
+          [sound]
+          recording_separate_channels={int(stereo)}
+          
+          [ui]
+          auto_answer=1
+          automatically_record_calls={int(automatically_record)}
+          """
+          
+          
+          def unused_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                  sock.bind(("127.0.0.1", 0))
+                  return sock.getsockname()[1]
+          
+          
+          def tone_fixture(path):
+              samples = array.array("h")
+              for frequency, seconds in [(900, 55)]:
+                  samples.extend(
+                      int(12000 * math.sin(math.tau * frequency * i / SAMPLE_RATE))
+                      for i in range(SAMPLE_RATE * seconds)
+                  )
+              with wave.open(str(path), "wb") as stream:
+                  stream.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+                  stream.writeframes(samples.tobytes())
+          
+          
+          class Peer:
+              def __init__(self, sdk, directory, source):
+                  self.sdk = sdk
+                  self.port = unused_port()
+                  directory.mkdir()
+                  path = directory / "linphonerc"
+                  path.write_text(config(self.port), encoding="utf-8")
+                  self.core = sdk.linphone_factory_create_core_3(
+                      sdk.linphone_factory_get(), str(path).encode(), None, None
+                  )
+                  if not self.core:
+                      raise RuntimeError("Could not create the SIP loopback peer")
+                  sdk.linphone_core_set_use_files(self.core, True)
+                  sdk.linphone_core_set_play_file(self.core, str(source).encode())
+                  sdk.linphone_core_enable_video_capture(self.core, False)
+                  sdk.linphone_core_enable_video_display(self.core, False)
+                  if sdk.linphone_core_start(self.core) != 0:
+                      sdk.linphone_core_unref(self.core)
+                      raise RuntimeError("Could not start the SIP loopback peer")
+          
+              def __enter__(self):
+                  return self
+          
+              def __exit__(self, *_):
+                  self.sdk.linphone_core_stop(self.core)
+                  self.sdk.linphone_core_unref(self.core)
+          
+              def iterate(self):
+                  self.sdk.linphone_core_iterate(self.core)
+          
+              def invite(self, port):
+                  address = f"sip:qualification@127.0.0.1:{port};transport=udp"
+                  call = self.sdk.linphone_core_invite(self.core, address.encode())
+                  if not call:
+                      raise RuntimeError("The SIP peer could not start a local call")
+                  return call
+          
+              def state(self, call):
+                  return self.sdk.linphone_call_get_state(call)
+          
+              def hang_up(self, call):
+                  if self.sdk.linphone_call_terminate(call) != 0:
+                      raise RuntimeError("Could not hang up the local call")
+          
+          
+          def await_event(iterate, predicate, description, timeout=20):
+              print(f"Waiting for {description}", flush=True)
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  iterate()
+                  result = predicate()
+                  if result:
+                      return result
+                  time.sleep(0.02)
+              raise RuntimeError(f"Timed out waiting for {description}")
+          
+          
+          def tone_strength(samples, frequency):
+              angle = math.tau * frequency / SAMPLE_RATE
+              real = sum(value * math.cos(angle * i) for i, value in enumerate(samples))
+              imag = sum(value * math.sin(angle * i) for i, value in enumerate(samples))
+              return math.hypot(real, imag) / len(samples)
+          
+          
+          def verify_capture(path, mode):
+              channels = 2 if mode == "stereo" else 1
+              env = os.environ.copy()
+              env.pop("LD_LIBRARY_PATH", None)
+              env.pop("DYLD_LIBRARY_PATH", None)
+              command = ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                         "stream=channels", "-of", "csv=p=0", str(path)]
+              actual = subprocess.check_output(command, timeout=15, env=env).strip()
+              if actual != str(channels).encode():
+                  raise AssertionError(f"Expected {channels} native channels, got {actual!r}")
+              pcm = array.array("f")
+              pcm.frombytes(subprocess.check_output(
+                  ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-ar",
+                   str(SAMPLE_RATE), "-f", "f32le", "-"], timeout=15, env=env))
+              if sys.byteorder != "little":
+                  pcm.byteswap()
+              if len(pcm) < 3 * SAMPLE_RATE * channels:
+                  raise AssertionError("Not enough decodable audio")
+              # Require the remote 900 Hz marker in the right channel in multiple overlapping
+              # windows; the local microphone is not stimulated by this portable recipe.
+              scores = []
+              for i in range(0, len(pcm) - SAMPLE_RATE * channels // 2, SAMPLE_RATE * channels // 4):
+                  window = pcm[i:i+SAMPLE_RATE * channels//2]
+                  target = tone_strength(window[channels-1::channels], 900)
+                  opposite = tone_strength(window[::channels], 900) if channels == 2 else 0
+                  scores.append((target, opposite))
+              target, opposite = max(scores)
+              print(f"{mode}: channels={channels}; remote tone strength={target:.6f}; opposite={opposite:.6f}")
+              if target < .003 or (channels == 2 and target < 8 * opposite):
+                  raise AssertionError("Missing or incorrectly routed remote 900 Hz tone")
+          
+          
+          def controls(pid, names):
+              names = {name.casefold() for name in names}
+              if sys.platform == "win32":
+                  from pywinauto import Desktop
+                  desktop = Desktop(backend="uia")
+                  for window in desktop.windows(process=pid, visible_only=True):
+                      for control in window.descendants():
+                          if control.window_text().strip().casefold() in names and control.is_visible() and control.is_enabled():
+                              return control.click_input
+              elif sys.platform == "linux":
+                  import pyatspi
+                  desk = pyatspi.Registry.getDesktop(0)
+                  stack = list(desk)
+                  while stack:
+                      node = stack.pop()
+                      try:
+                          from gi.repository import Atspi
+                          if Atspi.Accessible.get_process_id(node) not in (0, pid):
+                              continue
+                          if node.name.strip().casefold() in names and node.getState().contains(pyatspi.STATE_SHOWING):
+                              action = node.queryAction()
+                              if action.nActions:
+                                  return lambda: action.doAction(0)
+                          stack.extend(node)
+                      except (AttributeError, NotImplementedError, RuntimeError, TypeError):
+                          continue
+              else:
+                  # Only the app process is searched; a runner that lacks Accessibility
+                  # permissions yields no action and fails instead of passing silently.
+                  script = """
+          on run argv
+              set targetPid to (item 1 of argv) as integer
+              set targetNames to rest of argv
+              tell application "System Events"
+                  set targetApp to first application process whose unix id is targetPid
+                  repeat with targetWindow in windows of targetApp
+                      repeat with candidate in entire contents of targetWindow
+                          try
+                              if (name of candidate) is in targetNames then
+                                  click candidate
+                                  return "clicked"
+                              end if
+                          end try
+                      end repeat
+                  end repeat
+              end tell
+          end run
+          """
+                  result = subprocess.run(["osascript", "-e", script, str(pid), *names],
+                                          text=True, capture_output=True, timeout=10)
+                  if "clicked" in result.stdout.splitlines():
+                      return lambda: None
+                  if result.returncode:
+                      print(result.stderr, flush=True)
+              return None
+          
+          
+          def verify_app(args):
+              config_paths = [args.profile / "linphonerc"]
+              if sys.platform == "darwin":
+                  config_paths += [args.home / ".config/linphone/linphonerc",
+                                   args.home / "Library/Preferences/linphone/linphonerc",
+                                   args.home / "Library/Application Support/linphone/linphonerc"]
+              port = unused_port()
+              for path in set(config_paths):
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  with path.open("x", encoding="utf-8") as output:
+                      output.write(config(port, stereo=args.mode == "stereo"))
+              documents = args.documents / "linphone/captures"
+              before = set(documents.glob("*.mkv"))
+              source = args.results / "tones.wav"
+              tone_fixture(source)
+              resource = next(args.resources.rglob("vcard3_grammar.belr"), None)
+              if resource and resource.parent.name == "grammars" and resource.parent.parent.name == "belr":
+                  os.chdir(resource.parents[3])
+              sdk = load_sdk(args.sdk)
+              env = os.environ.copy()
+              if sys.platform != "win32":
+                  env.update(HOME=str(args.home), XDG_CONFIG_HOME=str(args.home / ".config"),
+                             XDG_DATA_HOME=str(args.home / ".local/share"),
+                             CFFIXED_USER_HOME=str(args.home), QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
+              env.update(LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+              with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
+                  app = subprocess.Popen([args.executable, "--verbose"], cwd=args.executable.parent,
+                                         env=env, stdout=log, stderr=subprocess.STDOUT)
+                  try:
+                      def listener_ready():
+                          if app.poll() is not None:
+                              raise RuntimeError(f"Linphone exited with status {app.returncode}")
+                          with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                              try:
+                                  probe.bind(("127.0.0.1", port))
+                              except OSError:
+                                  return True
+                          return False
+                      await_event(peer.iterate, listener_ready, "application SIP socket")
+                      call = peer.invite(port)
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
+                      if set(documents.glob("*.mkv")) - before:
+                          raise AssertionError("Recording unexpectedly started automatically")
+                      record = controls(app.pid, ["Record call", "Enregistrer l'appel"])
+                      if not record:
+                          more = await_event(peer.iterate, lambda: controls(app.pid, ["More options", "More options…",
+                                             "More options...", "More", "Plus d’options…", "Plus d'options…", "Plus d'options"]),
+                                             "More options button", 8)
+                          more()
+                          record = await_event(peer.iterate, lambda: controls(app.pid, ["Record call", "Enregistrer l'appel"]),
+                                               "Record call control", 8)
+                      record()
+                      start = time.monotonic()
+                      await_event(peer.iterate, lambda: set(documents.glob("*.mkv")) - before,
+                                  "manual recording to open", 5)
+                      await_event(peer.iterate, lambda: time.monotonic() - start >= 7, "remote tone recording")
+                      peer.hang_up(call)
+                      await_event(peer.iterate, lambda: not sdk.linphone_core_get_calls(peer.core), "call to end")
+                      files = set(documents.glob("*.mkv")) - before
+                      if len(files) != 1:
+                          raise AssertionError(f"Expected one file, got {len(files)}")
+                      recorded = next(iter(files))
+                      time.sleep(1)
+                      verify_capture(recorded, args.mode)
+                      (args.results / f"{args.mode}.mkv").write_bytes(recorded.read_bytes())
+                  finally:
+                      if app.poll() is None:
+                          app.terminate()
+                          app.wait(timeout=10)
+          
+          
+          if __name__ == "__main__":
+              parser = argparse.ArgumentParser(description=__doc__)
+              for key in ["executable", "sdk", "resources", "home", "profile", "documents", "results"]:
+                  parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
+              parser.add_argument("--mode", choices=["mono", "stereo"], required=True)
+              args = parser.parse_args()
+              args.results.mkdir(parents=True, exist_ok=True)
+              faulthandler.dump_traceback_later(110, exit=True)
+              try:
+                  verify_app(args)
+              finally:
+                  faulthandler.cancel_dump_traceback_later()
+          PY
+          dmg="$(find "$PWD/dist" -name '*.dmg' -print -quit)"
+          test -s "$dmg"
+          (cd "$(dirname "$dmg")"; shasum -c SHA256SUMS)
+          mount="$RUNNER_TEMP/stereo-intel-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/Linphone.app/Contents"
+          sdk="$(find "$app" \( -name 'liblinphone.*.dylib' -o -path '*/linphone.framework/*/linphone' \) -type f -print -quit)"
+          test -n "$sdk"
+          export DYLD_FRAMEWORK_PATH="$app/Frameworks"
+          export DYLD_LIBRARY_PATH="$app/Frameworks:$app/Lib"
+          failed=0
+          for mode in mono stereo; do
+            home="$RUNNER_TEMP/test-home-$mode"
+            mkdir -p "$home/Documents" "test-evidence/$mode"
+            if ! python "$RUNNER_TEMP/qualify.py" --executable "$app/MacOS/linphone" --sdk "$sdk" --resources "$app" \
+              --profile "$home/Library/Preferences/linphone" --home "$home" --documents "$home/Documents" \
+              --mode "$mode" --results "test-evidence/$mode" 2>&1 | tee "test-evidence/$mode/recording.log"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stereo-sip-macos-intel-evidence
+          path: |
+            test-evidence/*/*.log
+            test-evidence/*/*.mkv
+          if-no-files-found: ignore
+          retention-days: 10
