@@ -9,10 +9,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 180
     env:
-      STEREO_APP: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-      RECORDER_APP: ded20913231e963e9bec5304d3f81144be72967d
-      STEREO_SDK: ce1c60438b388acf1078f7d4464554a1eb6dbd22
-      RECORDER_SDK: 4e86d2e699e731ad6c7657a103c39f3ccd8e589d
+
+      RECORDER_APP: a3df1b48494d98499f4feeb67c9b8130242a7c78
+
+      RECORDER_SDK: 263c36519097710c8cd60526c87787bbe372ba8d
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       SCCACHE_CACHE_SIZE: 3G
       SCCACHE_GHA_ENABLED: 'false'
@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.STEREO_APP }}
+          ref: ${{ env.RECORDER_APP }}
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch exact independent SDK candidates
@@ -31,7 +31,7 @@ jobs:
           git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
           git submodule update --init external/linphone-sdk
           if ($LASTEXITCODE -ne 0) { throw "SDK initialization failed" }
-          git -C external/linphone-sdk fetch --tags https://github.com/remynicol/linphone-sdk.git $env:STEREO_SDK $env:RECORDER_SDK
+          git -C external/linphone-sdk fetch --tags https://github.com/remynicol/linphone-sdk.git $env:RECORDER_SDK
           if ($LASTEXITCODE -ne 0) { throw "Candidate SDK fetch failed" }
           git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
           git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
@@ -116,7 +116,7 @@ jobs:
           sccache --start-server
           if ($LASTEXITCODE -ne 0) { throw "sccache server startup failed" }
           sccache --zero-stats
-      - name: Compile stereo and recorder UI independently
+      - name: Compile only the recorder UI candidate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -130,7 +130,7 @@ jobs:
           New-Item -ItemType Directory -Force candidate-evidence | Out-Null
           $failure = $false
           $cases = @(
-            @{ name='stereo'; app=$env:STEREO_APP; sdk=$env:STEREO_SDK },
+
             @{ name='recorder'; app=$env:RECORDER_APP; sdk=$env:RECORDER_SDK }
           )
           foreach ($case in $cases) {
