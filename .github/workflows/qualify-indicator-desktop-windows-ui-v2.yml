@@ -391,7 +391,10 @@ jobs:
               for path in profiles:
                   path.parent.mkdir(parents=True, exist_ok=True)
                   with path.open("x", encoding="utf-8") as output:
-                      output.write(config(port, automatically_record=False))
+                      output.write(config(port, automatically_record=False).replace("[sip]\n", "[sip]\ndefault_proxy=0\n", 1))
+              # MainWindow requires an account, but registration is unnecessary for direct SIP.
+              output.write("\n[proxy_0]\nreg_identity=sip:qualification@127.0.0.1\n"
+                           "reg_proxy=sip:127.0.0.1;transport=udp\nreg_sendregister=0\n")
               args.documents.mkdir(parents=True, exist_ok=True)
               assert executable.is_file(), executable
               assert sdk_path.is_file(), sdk_path
@@ -428,14 +431,11 @@ jobs:
                           return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
           
                       await_event(peer.iterate, listener_ready, "the application's SIP socket")
-                      skip = await_event(peer.iterate, lambda: matching("Skip", "Passer"), "fresh-profile Welcome Skip control", 45)
-                      ui.evidence(args.results, "00-welcome")
-                      click(skip)
-                      await_event(peer.iterate, lambda: not matching("Skip", "Passer"), "Welcome window dismissal", 30)
+                      # The local-only account enters MainLayout directly, with no external registration.
+                      ui.evidence(args.results, "00-ready")
                       before = captures()
                       call = peer.invite(port)
                       answer = ("Accept call", "Accept the call", "Answer", "Answer call", "Accept", "Accepter l'appel", "call_action_accept_call", "acceptCallButton")
-                      ui.evidence(args.results, "00-incoming")
                       click(await_event(peer.iterate, lambda: matching(*answer), "incoming call Accept button", 35))
                       await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call explicitly accepted")
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
