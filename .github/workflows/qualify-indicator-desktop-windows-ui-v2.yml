@@ -392,9 +392,9 @@ jobs:
                   path.parent.mkdir(parents=True, exist_ok=True)
                   with path.open("x", encoding="utf-8") as output:
                       output.write(config(port, automatically_record=False).replace("[sip]\n", "[sip]\ndefault_proxy=0\n", 1))
-              # MainWindow requires an account, but registration is unnecessary for direct SIP.
-              output.write("\n[proxy_0]\nreg_identity=sip:qualification@127.0.0.1\n"
-                           "reg_proxy=sip:127.0.0.1;transport=udp\nreg_sendregister=0\n")
+                      # MainWindow requires an account, but registration is unnecessary for direct SIP.
+                      output.write("\n[proxy_0]\nreg_identity=sip:qualification@127.0.0.1\n"
+                                   "reg_proxy=sip:127.0.0.1;transport=udp\nreg_sendregister=0\n")
               args.documents.mkdir(parents=True, exist_ok=True)
               assert executable.is_file(), executable
               assert sdk_path.is_file(), sdk_path
