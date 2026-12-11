@@ -276,6 +276,79 @@ jobs:
                   raise AssertionError("Missing or incorrectly routed remote 900 Hz tone")
           
           
+          def linux_ui_probe():
+              import json
+              import pyatspi
+              from gi.repository import Atspi
+
+              _, _, pid, operation, *labels = sys.argv
+              norm = lambda value: "".join(c for c in value.casefold() if c.isalnum())
+              wanted = {norm(label) for label in labels}
+              desk = pyatspi.Registry.getDesktop(0)
+              roots = [desk.getChildAtIndex(i) for i in range(desk.childCount)]
+              stack = [node for node in roots if node is not None and
+                       Atspi.Accessible.get_process_id(node) == int(pid)]
+              seen = []
+              visited = 0
+              while stack and visited < 5000:
+                  node = stack.pop()
+                  visited += 1
+                  if node is None:
+                      continue
+                  try:
+                      state = node.getState()
+                      if state.contains(pyatspi.STATE_DEFUNCT):
+                          continue
+                      stack.extend(node.getChildAtIndex(i) for i in range(node.childCount))
+                      if not state.contains(pyatspi.STATE_SHOWING):
+                          continue
+                      names = [node.name] if node.name else []
+                      for item in node.getAttributes():
+                          key, _, value = item.partition(":")
+                          if key in {"id", "automation-id", "object-name"} and value:
+                              names.append(value)
+                      if operation == "list":
+                          seen.extend(names)
+                      elif any(norm(name) in wanted for name in names):
+                          if operation == "match":
+                              print(json.dumps(True))
+                              return
+                          try:
+                              acts = node.queryAction()
+                              for i in range(acts.nActions):
+                                  if acts.getName(i).casefold() in {"click", "press", "activate"} and acts.doAction(i):
+                                      print(json.dumps(True))
+                                      return
+                          except NotImplementedError:
+                              pass
+                          ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                          if ext.width <= 0 or ext.height <= 0:
+                              continue
+                          pyatspi.Registry.generateMouseEvent(ext.x + ext.width // 2, ext.y + ext.height // 2, "b1c")
+                          print(json.dumps(True))
+                          return
+                  except (RuntimeError, LookupError, TypeError):
+                      continue
+              print(json.dumps(sorted(set(seen)) if operation == "list" else False))
+
+
+          def linux_ui(pid, operation, *labels):
+              import json
+              clean_env = os.environ.copy()
+              clean_env.pop("LD_LIBRARY_PATH", None)
+              clean_env.pop("LD_PRELOAD", None)
+              script = str(Path(__file__).resolve())
+              try:
+                  result = subprocess.run(["/usr/bin/python3", script, "--a11y", str(pid), operation, *labels],
+                                          capture_output=True, text=True, env=clean_env, timeout=3)
+              except subprocess.TimeoutExpired:
+                  print("AT-SPI query timed out", flush=True)
+                  return [] if operation == "list" else False
+              if result.returncode:
+                  raise RuntimeError(f"Clean AT-SPI process exited {result.returncode}: {result.stderr[-3000:]}")
+              return json.loads(result.stdout)
+
+
           def controls(pid, names):
               names = {name.casefold() for name in names}
               if sys.platform == "win32":
@@ -288,22 +361,11 @@ jobs:
                           if names.intersection(tags) and control.is_visible() and control.is_enabled():
                               return control.click_input
               elif sys.platform == "linux":
-                  import pyatspi
-                  desk = pyatspi.Registry.getDesktop(0)
-                  stack = list(desk)
-                  while stack:
-                      node = stack.pop()
-                      try:
-                          from gi.repository import Atspi
-                          if Atspi.Accessible.get_process_id(node) not in (0, pid):
-                              continue
-                          if node.name.strip().casefold() in names and node.getState().contains(pyatspi.STATE_SHOWING):
-                              action = node.queryAction()
-                              if action.nActions:
-                                  return lambda: action.doAction(0)
-                          stack.extend(node)
-                      except (AttributeError, NotImplementedError, RuntimeError, TypeError):
-                          continue
+                  if linux_ui(pid, "match", *names):
+                      def click():
+                          if not linux_ui(pid, "click", *names):
+                              raise RuntimeError(f"Matching Linux recorder control did not accept action: {names!r}")
+                      return click
               else:
                   # Only the app process is searched; a runner that lacks Accessibility
                   # permissions yields no action and fails instead of passing silently.
@@ -358,7 +420,8 @@ jobs:
               if sys.platform != "win32":
                   env.update(HOME=str(args.home), XDG_CONFIG_HOME=str(args.home / ".config"),
                              XDG_DATA_HOME=str(args.home / ".local/share"),
-                             CFFIXED_USER_HOME=str(args.home), QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
+                             CFFIXED_USER_HOME=str(args.home), QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1",
+                             QT_ACCESSIBILITY="1")
               env.update(LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
               with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
                   app = subprocess.Popen([args.executable, "--verbose"], cwd=args.executable.parent,
@@ -430,6 +493,9 @@ jobs:
           
           
           if __name__ == "__main__":
+              if len(sys.argv) > 1 and sys.argv[1] == "--a11y":
+                  linux_ui_probe()
+                  sys.exit(0)
               parser = argparse.ArgumentParser(description=__doc__)
               for key in ["executable", "sdk", "resources", "home", "profile", "documents", "results"]:
                   parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
@@ -442,6 +508,8 @@ jobs:
               finally:
                   faulthandler.cancel_dump_traceback_later()
           PY
+          env -u LD_LIBRARY_PATH /usr/bin/python3 -m py_compile qualify.py
+          env -u LD_LIBRARY_PATH /usr/bin/python3 -c "import pyatspi; from gi.repository import Atspi"
 
       - name: Record a real local SIP call on Linux
         if: runner.os == 'Linux'
