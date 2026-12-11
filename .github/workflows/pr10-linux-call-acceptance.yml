@@ -280,7 +280,8 @@ jobs:
                           if app.poll() is not None:
                               raise RuntimeError(f"Linphone exited with status {app.returncode}")
                           return any(line.split()[1].endswith(f":{port:04X}")
-                                     for line in Path("/proc/net/udp").read_text().splitlines()[1:])
+                                     for table in (Path("/proc/net/udp"), Path("/proc/net/udp6")) if table.is_file()
+                                     for line in table.read_text().splitlines()[1:])
           
                       def captures():
                           return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
