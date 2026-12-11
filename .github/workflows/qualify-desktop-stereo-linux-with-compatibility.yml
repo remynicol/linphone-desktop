@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2 libxcb-xkb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
 
       - name: Write portable loopback harness
         shell: bash
@@ -366,6 +366,8 @@ jobs:
                   try:
                       def listener_ready():
                           if app.poll() is not None:
+                              log.flush()
+                              print((args.results / "app.log").read_text(errors="replace")[-20000:], flush=True)
                               raise RuntimeError(f"Linphone exited with status {app.returncode}")
                           if sys.platform == "win32":
                               table = subprocess.run(["netstat", "-ano", "-p", "UDP"], capture_output=True,
@@ -460,6 +462,15 @@ jobs:
           sdk="${candidates[0]}"
           readelf -h "$sdk" > /dev/null
           printf 'Packaged SDK: %s\n' "$sdk"
+          # Match the proven Linux auto-start runner runtime and show unresolved loader dependencies.
+          bundled="$root/usr/lib:$root/usr/lib/x86_64-linux-gnu"
+          for elf in "$root/AppRun" "$sdk"; do
+            if readelf -h "$elf" >/dev/null 2>&1; then
+              echo "Checking runtime dependencies for $elf"
+              env LD_LIBRARY_PATH="$bundled" ldd "$elf" | tee "$RUNNER_TEMP/qual-ldd.txt"
+              if grep -F '=> not found' "$RUNNER_TEMP/qual-ldd.txt"; then exit 1; fi
+            fi
+          done
           export QT_QPA_PLATFORM=xcb
           pulseaudio --start
           home="$RUNNER_TEMP/test-home"
