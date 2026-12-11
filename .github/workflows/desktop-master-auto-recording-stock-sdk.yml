@@ -1,0 +1,304 @@
+name: Desktop master: automatic recording with pinned stock SDK
+on:
+  push:
+    branches: [ci/desktop-master-auto-recording-stock-sdk]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      SDK_SHA: dde596165b4d1b914d1ca6e1a453a73b82332e25
+      APP_SHA: 184d47b92b8f088b19624a1b11759c6b9bc8c052
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      SCCACHE_CACHE_SIZE: 3G
+      SCCACHE_GHA_ENABLED: 'false'
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch pinned SDK
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config submodule.linphone-sdk.url https://github.com/BelledonneCommunications/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          if ($LASTEXITCODE -ne 0) { throw "SDK checkout failed" }
+          Push-Location external/linphone-sdk
+          if ((git rev-parse HEAD) -ne $env:SDK_SHA) { throw "Unexpected SDK revision" }
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git submodule update --init --recursive --jobs 4
+          if ($LASTEXITCODE -ne 0) { throw "SDK dependencies failed" }
+          Pop-Location
+      - uses: actions/setup-python@v5
+        id: build-python
+        with:
+          python-version: '3.12'
+      - name: Install CMake and Python dependencies
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:pythonLocation "python.exe"
+          & $python -m pip install cmake==3.31.6 pystache six graphviz meson ninja
+          if ($LASTEXITCODE -ne 0) { throw "Python dependencies failed" }
+          & $python -c "import pystache, six; print(pystache.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python import failed" }
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-nasm yasm
+            mingw-w64-x86_64-doxygen mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-graphviz
+            perl gawk patch sed gettext-devel intltool
+      - name: Configure MSYS2 paths
+        shell: pwsh
+        run: |
+          $root = "${{ steps.msys2.outputs.msys2-location }}".Replace("\", "/")
+          if (!(Test-Path "$root/usr/bin/bash.exe")) { throw "MSYS2 not found at $root" }
+          # MSYS sh can prepend /usr/bin to PATH. GNU coreutils link.exe is not
+          # a linker; it conflicts with the MSVC linker needed by Meson/dav1d.
+          $gnuLink = "$root/usr/bin/link.exe"
+          if (Test-Path -LiteralPath $gnuLink) {
+            Rename-Item -LiteralPath $gnuLink -NewName "gnu-link.exe"
+          }
+          if (Test-Path -LiteralPath $gnuLink) { throw "GNU link.exe conflict remains" }
+          "$root/usr/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+      # Qt setup selects its own Python; restore the build interpreter before CMake.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install sccache for MSVC
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: 'v0.16.0'
+      - name: Configure native compiler cache
+        shell: pwsh
+        run: |
+          "SCCACHE_DIR=$env:RUNNER_TEMP\linphone-sccache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SCCACHE_GHA_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          sccache --version
+          if ($LASTEXITCODE -ne 0) { throw "sccache not available" }
+      - name: Restore native compilation cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: windows-sccache-v1-vs2022-x64-qt6101-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            windows-sccache-v1-vs2022-x64-qt6101-
+      - name: Start compiler cache
+        shell: pwsh
+        run: |
+          sccache --stop-server
+          sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw "sccache server startup failed" }
+          sccache --zero-stats
+      - name: Configure Windows x64 master candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = "${{ steps.build-python.outputs.python-path }}".Replace("\", "/")
+          & $python -c "import sys; assert sys.version_info[:2] == (3, 12); print(sys.executable)"
+          if ($LASTEXITCODE -ne 0) { throw "Unexpected Python interpreter" }
+          & $python -c "import pystache, six; print(pystache.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python import failed" }
+          $scripts = & $python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $env:Path = "$scripts;$env:pythonLocation;$env:Path"
+          cmake --version
+          ninja --version
+          where.exe cl
+          $link = (Get-Command link.exe -CommandType Application | Select-Object -First 1).Source
+          if ($link -notmatch '\\VC\\Tools\\MSVC\\') { throw "Unexpected linker: $link" }
+          Write-Host "MSVC linker: $link"
+          $shellLink = sh -c 'command -v link'
+          if ($LASTEXITCODE -ne 0 -or $shellLink -notmatch 'VC/Tools/MSVC/') { throw "Unexpected linker inside MSYS shell: $shellLink" }
+          Write-Host "MSYS shell linker: $shellLink"
+          if ((git rev-parse HEAD) -ne $env:APP_SHA) { throw "Unexpected app revision" }
+          Write-Host "Pinned application: $env:APP_SHA; pinned SDK: $env:SDK_SHA"
+          cmake -S . -B b -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_BUILD_PARALLEL_LEVEL=4 -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_RC_COMPILER=rc.exe "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$env:pythonLocation" -DENABLE_CRASH_HANDLER=OFF -DENABLE_APP_PACKAGING=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+      - name: Build and install Windows x64
+        shell: pwsh
+        run: |
+          cmake --build b --target install --config RelWithDebInfo --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "Windows compilation failed" }
+          if (!(Test-Path b/OUTPUT)) { throw "Missing install tree" }
+          Get-ChildItem b/OUTPUT -Recurse -Filter "*.exe" | Select-Object -ExpandProperty FullName
+      - name: Deploy Qt runtime and QML imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path b/OUTPUT/bin).Path
+          $exe = Join-Path $bin 'linphone.exe'
+          $qml = (Resolve-Path Linphone).Path
+          $deploy = (Get-Command windeployqt.exe -CommandType Application | Select-Object -First 1).Source
+          & $deploy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot run windeployqt' }
+          # The install target already deploys the MSVC runtime.
+          & $deploy --release --no-compiler-runtime --qmldir $qml $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed' }
+          foreach ($relative in @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Quick.dll', 'Qt6NetworkAuth.dll', 'Qt6OpenGL.dll', 'Qt6Qml.dll', 'platforms/qwindows.dll', 'qml/QtQuick/qmldir')) {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $relative) -PathType Leaf)) {
+              throw "Missing runtime file: $relative"
+            }
+          }
+          Write-Host "Qt runtime deployed into $bin"
+      - name: Native cache statistics
+        if: always() && steps.native-cache.outcome == 'success'
+        shell: pwsh
+        run: |
+          sccache --show-stats
+          sccache --stop-server
+          exit 0
+      - name: Save native cache even after a build failure
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linphone-windows-pr8-stock-x64
+          path: b/OUTPUT/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pr8-stock-config-logs
+          path: |
+            b/CMakeCache.txt
+            b/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
+  smoke:
+    name: Smoke test packaged Windows master candidate build
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linphone-windows-pr8-stock-x64
+          path: package
+      - name: Launch packaged Linphone without build dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path package/bin).Path
+          $exe = Join-Path $bin 'linphone.exe'
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($name in @('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_QPA_PLATFORM', 'QML_IMPORT_PATH', 'QML2_IMPORT_PATH', 'QT_DIR', 'QTDIR', 'QT_ROOT_DIR')) {
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
+          $env:QT_DEBUG_PLUGINS = '1'
+          $stdout = Join-Path $env:RUNNER_TEMP 'linphone-stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'linphone-stderr.log'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $bin -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          try {
+            if ($process.WaitForExit(20000)) {
+              throw "Linphone exited during startup: $($process.ExitCode)"
+            }
+            $process.Refresh()
+            $modules = @($process.Modules)
+            foreach ($name in @('Qt6Core.dll', 'Qt6Quick.dll', 'Qt6Qml.dll', 'qwindows.dll')) {
+              $module = $modules | Where-Object { $_.ModuleName -ieq $name } | Select-Object -First 1
+              if (!$module -or !$module.FileName.StartsWith("$bin\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Runtime module not loaded from package: $name"
+              }
+            }
+            Write-Host 'Linphone stayed running and loaded its packaged Qt runtime.'
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            foreach ($log in @($stdout, $stderr)) {
+              if (Test-Path $log) { Get-Content $log -Tail 100 }
+            }
+          }
+  incoming-recording:
+    needs: smoke
+    runs-on: windows-2022
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        auto: [enabled, disabled]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linphone-windows-pr8-stock-x64
+          path: package
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install pywinauto==0.6.9
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot install pywinauto' }
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot install FFmpeg' }
+          }
+      - name: Check incoming mono and hold/resume with stock SDK
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          AUTO_RECORDING_MODE: ${{ matrix.auto }}
+        run: |
+          $docs = [Environment]::GetFolderPath('MyDocuments', 'DoNotVerify')
+          $configuration = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'linphone'
+          $package = (Resolve-Path package).Path
+          $scenario = @()
+          if ($env:AUTO_RECORDING_MODE -eq 'disabled') { $scenario += '--auto-off' }
+          python ci/windows-pr8-stock-sdk.py --package $package --profile $configuration --documents $docs --results recording-results @scenario 2>&1 | Tee-Object -FilePath recording-test.log
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged recording check failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pr8-stock-evidence-${{ matrix.auto }}
+          path: |
+            recording-test.log
+            recording-results/app.log
+            recording-results/incoming-stock.mkv
+          if-no-files-found: ignore
+          retention-days: 7
+  regression:
+    name: CTest regression on exact master candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 184d47b92b8f088b19624a1b11759c6b9bc8c052
+          persist-credentials: false
+      - run: cmake -S tests -B build-desktop-tests -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-desktop-tests --config Release
+      - run: ctest --test-dir build-desktop-tests -C Release --output-on-failure
