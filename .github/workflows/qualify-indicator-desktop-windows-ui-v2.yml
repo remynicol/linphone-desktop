@@ -273,9 +273,11 @@ jobs:
                           raise RuntimeError("macOS runner has not granted Accessibility permission to the test process")
                       self.app = q.AXUIElementCreateApplication(self.pid)
           
-              def nodes(self):
+              def nodes(self, in_call_window=False):
                   if os.name == "nt":
                       for w in self.desktop.windows(process=self.pid, visible_only=True):
+                          if in_call_window and " - call with " not in w.window_text().casefold():
+                              continue
                           for n in w.descendants(cache_enable=True):
                               if not n.is_visible():
                                   continue
@@ -307,11 +309,11 @@ jobs:
                           except (RuntimeError, LookupError):
                               continue
           
-              def matching(self, *labels):
+              def matching(self, *labels, in_call_window=False):
                   def normalized(value):
                       return "".join(ch for ch in value.casefold() if ch.isalnum())
                   wanted = {normalized(x) for x in labels}
-                  for name, node in self.nodes():
+                  for name, node in self.nodes(in_call_window=in_call_window):
                       if normalized(name) in wanted:
                           return node
                   return None
@@ -449,10 +451,12 @@ jobs:
                                   "primary app acknowledged the accept IPC command", 8)
                       print("Local SIP accepted through packaged app CLI; incoming popup UI not tested", flush=True)
                       await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call explicitly accepted")
+                      current_call = "Ongoing call: qualification"
+                      click(await_event(peer.iterate, lambda: matching(current_call), "ongoing call banner", 12))
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
                       record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
                                 "call_action_record")
-                      stop = ("Stop recording", "Stop the recording", "Stop call recording",
+                      stop = ("End recording", "Stop recording", "Stop the recording", "Stop call recording",
                               "Arrêter l'enregistrement", "Terminer l'enregistrement",
                               "stop_recording_accessible_name", "call_stop_recording")
                       banner = ("You are recording the call", "Vous enregistrez l’appel",
@@ -461,7 +465,7 @@ jobs:
                       if captures() != before or matching(*stop, *banner):
                           raise RuntimeError("The recorder should not run before a manual command")
           
-                      click(await_event(peer.iterate, lambda: matching(*more), "More options"))
+                      click(await_event(peer.iterate, lambda: matching(*more, in_call_window=True), "More options in call window"))
                       click(await_event(peer.iterate, lambda: matching(*record), "Record call"))
                       await_event(peer.iterate, lambda: matching(*stop), "active recording banner/stop command")
                       await_event(peer.iterate, lambda: captures() - before, "manual recording file")
@@ -480,7 +484,8 @@ jobs:
                       click(stop_button)
                       await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stop reflected in UI")
                       ui.evidence(args.results, "04-stopped")
-                      click(await_event(peer.iterate, lambda: matching(*more), "More options again"))
+                      if not matching(*record):
+                          click(await_event(peer.iterate, lambda: matching(*more, in_call_window=True), "More options in call window again"))
                       click(await_event(peer.iterate, lambda: matching(*record), "Resume recording manually"))
                       stop_button = await_event(peer.iterate, lambda: matching(*stop), "recording resumed")
                       wait_until = time.monotonic() + 2
