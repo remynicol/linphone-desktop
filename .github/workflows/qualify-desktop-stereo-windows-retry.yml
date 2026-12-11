@@ -257,12 +257,14 @@ jobs:
                   raise AssertionError("Missing or incorrectly routed remote 900 Hz tone")
           
           
-          def controls(pid, names):
+          def controls(pid, names, in_call_window=False):
               names = {name.casefold() for name in names}
               if sys.platform == "win32":
                   from pywinauto import Desktop
                   desktop = Desktop(backend="uia")
                   for window in desktop.windows(process=pid, visible_only=True):
+                      if in_call_window and " - call with " not in window.window_text().casefold():
+                          continue
                       for control in window.descendants(cache_enable=True):
                           tags = {control.window_text().strip().casefold(),
                                   (control.element_info.automation_id or "").strip().casefold()}
@@ -381,10 +383,13 @@ jobs:
                       await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
+                      active_call = await_event(peer.iterate, lambda: controls(app.pid, ["Ongoing call: qualification"]),
+                                                "ongoing call banner", 12)
+                      active_call()
                       record = controls(app.pid, ["Record call", "Enregistrer l'appel"])
                       if not record:
                           more = await_event(peer.iterate, lambda: controls(app.pid, ["More options", "More options…",
-                                             "More options...", "callMoreOptionsButton", "More", "Plus d’options…", "Plus d'options…", "Plus d'options"]),
+                                             "More options...", "callMoreOptionsButton", "More", "Plus d’options…", "Plus d'options…", "Plus d'options"], in_call_window=True),
                                              "More options button", 8)
                           more()
                           record = await_event(peer.iterate, lambda: controls(app.pid, ["Record call", "Enregistrer l'appel"]),
