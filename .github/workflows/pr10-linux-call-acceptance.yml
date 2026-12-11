@@ -30,12 +30,13 @@ jobs:
       - name: Set up virtual display and audio
         run: |
           sudo apt-get -q update
-          sudo apt-get -qy install xvfb xauth pulseaudio ffmpeg libxcb-cursor0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+          sudo apt-get -qy install xvfb xauth pulseaudio ffmpeg libxcb-cursor0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=linphone_ci
           pactl set-default-sink linphone_ci
           pactl set-default-source linphone_ci.monitor
       - name: Verify local SIP, readable recording and hold/resume
+        shell: bash
         env:
           MODE: ${{ matrix.mode }}
         run: |
