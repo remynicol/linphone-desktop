@@ -1,4 +1,4 @@
-name: Desktop master: automatic recording with pinned stock SDK
+name: Desktop master automatic recording with pinned stock SDK
 on:
   push:
     branches: [ci/desktop-master-auto-recording-stock-sdk]
