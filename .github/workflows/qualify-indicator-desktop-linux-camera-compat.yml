@@ -1,0 +1,668 @@
+name: Linux recorder indicator build and SIP recipe with camera API compatibility
+on:
+  push:
+    branches: [ci/indicator-desktop-platform-builds]
+    paths: [.github/workflows/qualify-indicator-desktop-linux-camera-compat.yml]
+permissions:
+  contents: read
+
+env:
+  CAMERA_FIX: a85305a1b49ff516f9aa71f8ba3a4679bacb2395
+  APP_SHA: a3df1b48494d98499f4feeb67c9b8130242a7c78
+  SDK_SHA: 263c36519097710c8cd60526c87787bbe372ba8d
+  CCACHE_MAXSIZE: 2G
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: Linux x86_64
+            host: linux
+            arch: linux_gcc_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch and verify pinned application and recorder SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          git -C external/linphone-sdk fetch https://github.com/remynicol/linphone-sdk.git "$SDK_SHA"
+          git -C external/linphone-sdk checkout --detach "$SDK_SHA"
+          test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
+          git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential ccache ninja-build pkg-config doxygen graphviz nasm yasm intltool gettext meson wget file patchelf squashfs-tools libfuse2 libssl-dev libglew-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-cursor-dev libxcb-util-dev libxcb-keysyms1-dev libxcb-image0-dev libxcb-render-util0-dev libxcb-icccm4-dev libxcb-xinerama0-dev libasound2-dev libpulse-dev libv4l-dev libudev-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev libgtk-3-dev libsecret-1-dev uuid-dev xvfb xauth
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build dependencies
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja meson
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: desktop-pr10-${{ matrix.os }}-qt6101-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: desktop-pr10-${{ matrix.os }}-qt6101-ccache-v1-
+
+      - name: Apply exact CI-only camera API compatibility
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git fetch --no-tags origin "$CAMERA_FIX"
+          git show "$CAMERA_FIX:ci/desktop-sdk-camera-compatibility.py" | python3 -
+          git diff -- Linphone/model/call/CallModel.cpp
+
+      - name: Configure and compile candidate with camera-only CI delta
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$RUNNER_TEMP/linphone-ccache"
+          mkdir -p evidence
+          printf 'Desktop=%s\nSDK=%s\nRunner=%s\nArchitecture=%s\nQt=6.10.1\n' "$(git rev-parse HEAD)" "$(git -C external/linphone-sdk rev-parse HEAD)" "$RUNNER_OS" "$(uname -m)" > evidence/build-provenance.txt
+          printf 'CameraFix=%s\nCallModelBlob=%s\n' "$CAMERA_FIX" "$(git hash-object Linphone/model/call/CallModel.cpp)" >> evidence/build-provenance.txt
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          platform=(-DENABLE_APP_PACKAGING=ON)
+          if [ "$RUNNER_OS" = macOS ]; then
+            platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=arm64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
+            "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
+            -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
+            -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF \
+            -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF \
+            -DENABLE_UPDATE_CHECK=OFF -DENABLE_V4L=OFF "${platform[@]}" 2>&1 | tee evidence/configure.log
+          cmake --build build --parallel 4 2>&1 | tee evidence/build.log
+
+      - name: Create and inspect Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          image="$(find build/OUTPUT/Packages -name '*.AppImage' -type f -print -quit)"
+          test -n "$image" && test -s "$image"
+          mkdir -p dist
+          cp "$image" dist/Linphone-indicator-linux-x86_64.AppImage
+          chmod +x dist/Linphone-indicator-linux-x86_64.AppImage
+          (
+            cd "$RUNNER_TEMP"
+            "$GITHUB_WORKSPACE/dist/Linphone-indicator-linux-x86_64.AppImage" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            file squashfs-root/usr/bin/linphone | grep -q 'x86-64'
+            test -n "$(find squashfs-root -name 'libQt6Core.so*' -print -quit)"
+          )
+          echo 'AppImage extracted successfully; executable architecture and bundled Qt checked.' >> evidence/build-provenance.txt
+          (cd dist && sha256sum *.AppImage > SHA256SUMS)
+          cp evidence/build-provenance.txt dist/
+
+      - name: Save compiler cache
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Upload downloadable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-indicator-desktop-${{ matrix.host }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-indicator-desktop-${{ matrix.host }}-evidence
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  test-app:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            artifact: linphone-indicator-desktop-linux-X64
+    name: Recorder UI and SIP on ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 24
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: package
+      - name: Verify Desktop and SDK provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f package/build-provenance.txt
+          grep -F "Desktop=$APP_SHA" package/build-provenance.txt
+          grep -F "SDK=$SDK_SHA" package/build-provenance.txt
+          grep -F "CameraFix=$CAMERA_FIX" package/build-provenance.txt
+          cp package/build-provenance.txt package-provenance.txt
+      - name: Set up Linux virtual display, accessibility and audio
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xvfb xauth pulseaudio ffmpeg imagemagick python3-pyatspi at-spi2-core dbus-x11 libxcb-cursor0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=linphone_ci
+          pactl set-default-sink linphone_ci
+          pactl set-default-source linphone_ci.monitor
+          cd package
+          sha256sum -c SHA256SUMS
+          image=$(find . -type f -name '*.AppImage' -print -quit)
+          test -n "$image"
+          chmod +x "$image"
+          "$image" --appimage-extract >/dev/null
+      - name: Prepare the same real-call UI qualification on each platform
+        shell: bash
+        run: |
+          mkdir -p evidence
+          cp package-provenance.txt evidence/test-provenance.txt
+          printf 'Workflow run=%s\n' "$GITHUB_RUN_ID" >> evidence/test-provenance.txt
+          cat > qualify.py <<'PY'
+          """Verify recorder indicator and manual recording commands in the packaged Linux application."""
+          
+          import argparse
+          import array
+          import ctypes
+          import faulthandler
+          import math
+          import os
+          import sys
+          import plistlib
+          from pathlib import Path
+          import re
+          import socket
+          import subprocess
+          import time
+          import wave
+          
+          
+          POINTER = ctypes.c_void_p
+          STRING = ctypes.c_char_p
+          INT = ctypes.c_int
+          BOOL = ctypes.c_ubyte
+          STREAMS_RUNNING = 8
+          PAUSED = 10
+          SAMPLE_RATE = 8000
+          
+          
+          def load_sdk(path):
+              if os.name == "nt":
+                  # Keep the DLL search path active for the lifetime of the test process.
+                  dll_directory = os.add_dll_directory(str(path.parent))
+              else:
+                  dll_directory = None
+              sdk = ctypes.CDLL(str(path))
+              sdk.dll_directory = dll_directory
+              signatures = {
+                  "linphone_factory_get": (POINTER,),
+                  "linphone_factory_create_core_3": (POINTER, POINTER, STRING, STRING, POINTER),
+                  "linphone_core_set_use_files": (None, POINTER, BOOL),
+                  "linphone_core_set_play_file": (None, POINTER, STRING),
+                  "linphone_core_enable_video_capture": (None, POINTER, BOOL),
+                  "linphone_core_enable_video_display": (None, POINTER, BOOL),
+                  "linphone_core_start": (INT, POINTER),
+                  "linphone_core_stop": (None, POINTER),
+                  "linphone_core_unref": (None, POINTER),
+                  "linphone_core_iterate": (None, POINTER),
+                  "linphone_core_get_calls": (POINTER, POINTER),
+                  "linphone_core_invite": (POINTER, POINTER, STRING),
+                  "linphone_call_get_state": (INT, POINTER),
+                  "linphone_call_pause": (INT, POINTER),
+                  "linphone_call_resume": (INT, POINTER),
+                  "linphone_call_terminate": (INT, POINTER),
+              }
+              for name, (return_type, *arguments) in signatures.items():
+                  function = getattr(sdk, name)
+                  function.restype = return_type
+                  function.argtypes = arguments
+              return sdk
+          
+          
+          def config(port, automatically_record=False):
+              return f"""[sip]
+          sip_port={port}
+          sip_tcp_port=0
+          sip_tls_port=0
+          guess_hostname=0
+          contact=sip:qualification@127.0.0.1
+          use_ipv6=0
+          
+          [video]
+          enabled=0
+          automatically_accept=0
+          automatically_initiate=0
+          
+          [net]
+          force_ice_disablement=1
+          
+          [storage]
+          uri=null
+          call_logs_db_uri=null
+          friends_db_uri=null
+          zrtp_secrets_db_uri=null
+          
+          [ui]
+          auto_answer=1
+          automatically_record_calls={int(automatically_record)}
+          """
+          
+          
+          def unused_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                  sock.bind(("127.0.0.1", 0))
+                  return sock.getsockname()[1]
+          
+          
+          def tone_fixture(path):
+              samples = array.array("h")
+              for frequency, seconds in [(400, 3), (900, 4), (1200, 8)]:
+                  samples.extend(
+                      int(12000 * math.sin(math.tau * frequency * i / SAMPLE_RATE))
+                      for i in range(SAMPLE_RATE * seconds)
+                  )
+              with wave.open(str(path), "wb") as stream:
+                  stream.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+                  stream.writeframes(samples.tobytes())
+          
+          
+          class Peer:
+              def __init__(self, sdk, directory, source):
+                  self.sdk = sdk
+                  self.port = unused_port()
+                  directory.mkdir()
+                  path = directory / "linphonerc"
+                  path.write_text(config(self.port), encoding="utf-8")
+                  self.core = sdk.linphone_factory_create_core_3(
+                      sdk.linphone_factory_get(), str(path).encode(), None, None
+                  )
+                  if not self.core:
+                      raise RuntimeError("Could not create the SIP loopback peer")
+                  sdk.linphone_core_set_use_files(self.core, True)
+                  sdk.linphone_core_set_play_file(self.core, str(source).encode())
+                  sdk.linphone_core_enable_video_capture(self.core, False)
+                  sdk.linphone_core_enable_video_display(self.core, False)
+                  if sdk.linphone_core_start(self.core) != 0:
+                      sdk.linphone_core_unref(self.core)
+                      raise RuntimeError("Could not start the SIP loopback peer")
+          
+              def __enter__(self):
+                  return self
+          
+              def __exit__(self, *_):
+                  self.sdk.linphone_core_stop(self.core)
+                  self.sdk.linphone_core_unref(self.core)
+          
+              def iterate(self):
+                  self.sdk.linphone_core_iterate(self.core)
+          
+              def invite(self, port):
+                  address = f"sip:qualification@127.0.0.1:{port};transport=udp"
+                  call = self.sdk.linphone_core_invite(self.core, address.encode())
+                  if not call:
+                      raise RuntimeError("The SIP peer could not start a local call")
+                  return call
+          
+              def state(self, call):
+                  return self.sdk.linphone_call_get_state(call)
+          
+              def hang_up(self, call):
+                  if self.sdk.linphone_call_terminate(call) != 0:
+                      raise RuntimeError("Could not hang up the local call")
+          
+          
+          def await_event(iterate, predicate, description, timeout=20):
+              print(f"Waiting for {description}", flush=True)
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  iterate()
+                  result = predicate()
+                  if result:
+                      return result
+                  time.sleep(0.02)
+              raise RuntimeError(f"Timed out waiting for {description}")
+          
+          
+          def tone_strength(samples, frequency):
+              angle = math.tau * frequency / SAMPLE_RATE
+              real = sum(value * math.cos(angle * i) for i, value in enumerate(samples))
+              imag = sum(value * math.sin(angle * i) for i, value in enumerate(samples))
+              return math.hypot(real, imag) / len(samples)
+          
+          
+          def verify_tones(samples):
+              for start, frequency, unwanted in [(0.8, 400, 900), (3.7, 900, 400)]:
+                  offset = round(start * SAMPLE_RATE)
+                  length = round(0.6 * SAMPLE_RATE)
+                  window = samples[offset : offset + length]
+                  if len(window) != length:
+                      raise RuntimeError(f"Missing audio samples at {start:.1f} s")
+                  actual, other = (tone_strength(window, tone) for tone in (frequency, unwanted))
+                  print(f"{start:.1f} s: expected {frequency} Hz = {actual:.4f}, {unwanted} Hz = {other:.4f}", flush=True)
+                  if actual < 0.002 or actual < 4 * other:
+                      raise RuntimeError(f"Missing the distinct {frequency} Hz tone at {start:.1f} s")
+          
+          
+          def verify_mkv(path):
+              decoder_env = os.environ.copy()
+              decoder_env.pop("LD_LIBRARY_PATH", None)
+              probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                                      "stream=channels", "-of", "csv=p=0", path],
+                                     env=decoder_env, capture_output=True, timeout=15, check=True)
+              if probe.stdout.strip() != b"1":
+                  raise RuntimeError(f"Expected a single mono channel, got {probe.stdout!r}")
+              result = subprocess.run(
+                  ["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1",
+                   "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"],
+                  env=decoder_env, capture_output=True, timeout=15,
+              )
+              if result.returncode:
+                  raise RuntimeError(f"FFmpeg could not decode {path.name}: {result.stderr.decode(errors='replace')}")
+              samples = array.array("f")
+              samples.frombytes(result.stdout)
+              if len(samples) < SAMPLE_RATE * 2 or max(map(abs, samples), default=0) < 0.002:
+                  raise RuntimeError('The recording has no usable decoded audio')
+          
+          
+          
+          class DesktopUI:
+              def __init__(self, process):
+                  self.pid = process.pid
+                  if os.name == "nt":
+                      from pywinauto import Desktop
+                      self.desktop = Desktop(backend="uia")
+                  elif sys.platform == "darwin":
+                      import Quartz as q
+                      self.q = q
+                      if not q.AXIsProcessTrusted():
+                          raise RuntimeError("macOS runner has not granted Accessibility permission to the test process")
+                      self.app = q.AXUIElementCreateApplication(self.pid)
+          
+              def nodes(self):
+                  if os.name == "nt":
+                      for w in self.desktop.windows(process=self.pid, visible_only=True):
+                          for n in w.descendants(cache_enable=True):
+                              if n.is_visible() and n.window_text():
+                                  yield n.window_text(), n
+                  elif sys.platform == "darwin":
+                      q = self.q
+                      def attr(node, key):
+                          error, data = q.AXUIElementCopyAttributeValue(node, key, None)
+                          return data if error == 0 else None
+                      queue = list(attr(self.app, "AXWindows") or [])
+                      while queue:
+                          n = queue.pop()
+                          queue.extend(attr(n, "AXChildren") or [])
+                          for value in (attr(n, "AXTitle"), attr(n, "AXDescription"), attr(n, "AXValue")):
+                              if isinstance(value, str) and value:
+                                  yield value, n
+                  else:
+                      import pyatspi
+                      desktop = pyatspi.Registry.getDesktop(0)
+                      queue = [a for a in desktop if "linphone" in (a.name or "").casefold()]
+                      while queue:
+                          n = queue.pop()
+                          try:
+                              queue.extend(list(n))
+                              if n.getState().contains(pyatspi.STATE_SHOWING) and n.name:
+                                  yield n.name, n
+                          except (RuntimeError, LookupError):
+                              continue
+          
+              def matching(self, *labels):
+                  def normalized(value):
+                      return "".join(ch for ch in value.casefold() if ch.isalnum())
+                  wanted = {normalized(x) for x in labels}
+                  for name, node in self.nodes():
+                      if normalized(name) in wanted:
+                          return node
+                  return None
+          
+              def click(self, node):
+                  if os.name == "nt":
+                      node.click_input()
+                  elif sys.platform == "darwin":
+                      error = self.q.AXUIElementPerformAction(node, "AXPress")
+                      if error:
+                          raise RuntimeError(f"Accessibility AXPress returned {error}")
+                  else:
+                      try:
+                          acts = node.queryAction()
+                          for i in range(acts.nActions):
+                              if acts.getName(i).casefold() in {"click", "press", "activate"} and acts.doAction(i):
+                                  return
+                      except NotImplementedError:
+                          pass
+                      import pyatspi
+                      ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                      if ext.width <= 0 or ext.height <= 0:
+                          raise RuntimeError(f"No usable bounds for {node.name!r}: {ext}")
+                      pyatspi.Registry.generateMouseEvent(ext.x + ext.width // 2, ext.y + ext.height // 2, "b1c")
+          
+              def evidence(self, directory, label):
+                  (directory / f"{label}-a11y.txt").write_text(
+                      "\n".join(sorted({name for name, _ in self.nodes()})), encoding="utf-8")
+                  try:
+                      if os.name == "nt":
+                          from PIL import ImageGrab
+                          ImageGrab.grab().save(directory / f"{label}.png")
+                      elif sys.platform == "darwin":
+                          subprocess.run(["screencapture", "-x", str(directory / f"{label}.png")], check=False, timeout=5)
+                      elif os.environ.get("DISPLAY"):
+                          subprocess.run(["import", "-window", "root", str(directory / f"{label}.png")], check=False, timeout=5)
+                  except (OSError, subprocess.TimeoutExpired) as error:
+                      print(f"Screenshot unavailable: {error}", flush=True)
+          
+          def verify_packaged_app(args):
+              root, home = args.package, args.profile
+              port = unused_port()
+              home.mkdir(parents=True, exist_ok=True)
+              env = os.environ.copy()
+              if os.name == "nt":
+                  executable = root / "bin" / "linphone.exe"
+                  sdk_path = next(p for p in (root / "bin" / "linphone.dll", root / "bin" / "liblinphone.dll") if p.is_file())
+                  grammar = next(root.rglob("share/belr/grammars/vcard3_grammar.belr"))
+                  os.chdir(grammar.parents[3])
+                  profiles = [home / "linphonerc"]
+              elif sys.platform == "darwin":
+                  plist = plistlib.loads((root / "Contents" / "Info.plist").read_bytes())
+                  executable = root / "Contents" / "MacOS" / plist["CFBundleExecutable"]
+                  frameworks = root / "Contents" / "Frameworks"
+                  sdk_path = next((p for p in frameworks.rglob("*")
+                                   if p.is_file() and (p.name.startswith("liblinphone") and p.suffix == ".dylib"
+                                                       or p.name == "linphone" and ".framework/" in str(p))), None)
+                  if sdk_path is None:
+                      raise RuntimeError("The DMG has no loadable packaged SDK dylib")
+                  profiles = [home / ".config/linphone/linphonerc",
+                              home / "Library/Preferences/linphone/linphonerc",
+                              home / "Library/Application Support/linphone/linphonerc"]
+                  env.update(HOME=str(home), CFFIXED_USER_HOME=str(home),
+                             XDG_CONFIG_HOME=str(home / ".config"), QT_LOGGING_TO_CONSOLE="1")
+              else:
+                  executable, sdk_path = root / "AppRun", root / "usr/lib/liblinphone.so.10"
+                  xdg, data = home / ".config", home / ".local/share"
+                  profiles = [xdg / "linphone/linphonerc", xdg / "linphonerc",
+                              xdg / "Belledonne Communications/linphone/linphonerc", home / ".linphonerc",
+                              data / "linphone/linphonerc"]
+                  xdg.mkdir(exist_ok=True)
+                  (xdg / "user-dirs.dirs").write_text(f'XDG_DOCUMENTS_DIR="{args.documents}"\n')
+                  env.update(HOME=str(home), XDG_CONFIG_HOME=str(xdg), XDG_DATA_HOME=str(data),
+                             QT_QPA_PLATFORM="xcb", QT_QUICK_BACKEND="software", APPDIR=str(root),
+                             QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1", QT_ACCESSIBILITY="1",
+                             LANG="C.UTF-8", LC_ALL="C.UTF-8")
+              for path in profiles:
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  with path.open("x", encoding="utf-8") as output:
+                      output.write(config(port, automatically_record=False))
+              args.documents.mkdir(parents=True, exist_ok=True)
+              assert executable.is_file(), executable
+              assert sdk_path.is_file(), sdk_path
+              sdk = load_sdk(sdk_path)
+              factory = sdk.linphone_factory_get()
+              if os.name != "nt" and sys.platform != "darwin" and hasattr(sdk, "linphone_factory_set_top_resources_dir"):
+                  config_fn = sdk.linphone_factory_set_top_resources_dir
+                  config_fn.argtypes, config_fn.restype = [POINTER, STRING], None
+                  config_fn(factory, str(root / "usr/share").encode())
+              documents = args.documents / "linphone" / "captures"
+              source = args.results / "tones.wav"
+              tone_fixture(source)
+              with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
+                  app = subprocess.Popen([executable, "--verbose"], cwd=executable.parent, env=env,
+                                         stdout=log, stderr=subprocess.STDOUT)
+                  ui = None
+                  try:
+                      ui = DesktopUI(app)
+                      matching, click = ui.matching, ui.click
+                      def listener_ready():
+                          if app.poll() is not None:
+                              raise RuntimeError(f"Linphone exited with status {app.returncode}")
+                          if os.name == "nt":
+                              listing = subprocess.run(["netstat", "-ano", "-p", "UDP"], capture_output=True, text=True, timeout=5)
+                              return re.search(rf":{port}\s+\*:\*\s+{app.pid}\s*$", listing.stdout, re.M)
+                          if sys.platform == "darwin":
+                              listing = subprocess.run(["lsof", "-a", "-p", str(app.pid), f"-iUDP:{port}"],
+                                                       capture_output=True, text=True, timeout=5)
+                              return listing.returncode == 0
+                          return any(line.split()[1].endswith(f":{port:04X}")
+                                     for line in Path("/proc/net/udp").read_text().splitlines()[1:])
+          
+                      def captures():
+                          return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
+          
+                      await_event(peer.iterate, listener_ready, "the application's SIP socket")
+                      before = captures()
+                      call = peer.invite(port)
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
+                      more = ("More options", "Call options", "More call options", "Plus d'options")
+                      record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
+                                "call_action_record")
+                      stop = ("Stop recording", "Stop the recording", "Stop call recording",
+                              "Arrêter l'enregistrement", "Terminer l'enregistrement",
+                              "stop_recording_accessible_name", "call_stop_recording")
+                      banner = ("You are recording the call", "Vous enregistrez l’appel",
+                                "Vous enregistrez l'appel", "call_user_is_recording")
+                      ui.evidence(args.results, "01-connected")
+                      if captures() != before or matching(*stop, *banner):
+                          raise RuntimeError("The recorder should not run before a manual command")
+          
+                      click(await_event(peer.iterate, lambda: matching(*more), "More options"))
+                      click(await_event(peer.iterate, lambda: matching(*record), "Record call"))
+                      await_event(peer.iterate, lambda: matching(*stop), "active recording banner/stop command")
+                      await_event(peer.iterate, lambda: captures() - before, "manual recording file")
+                      ui.evidence(args.results, "02-recording")
+                      wait_until = time.monotonic() + 4
+                      await_event(peer.iterate, lambda: time.monotonic() >= wait_until, "active audio")
+          
+                      if sdk.linphone_call_pause(call) != 0:
+                          raise RuntimeError("Could not place the call on hold")
+                      await_event(peer.iterate, lambda: peer.state(call) == PAUSED, "call to pause")
+                      if sdk.linphone_call_resume(call) != 0:
+                          raise RuntimeError("Could not resume the call")
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "call to resume")
+                      stop_button = await_event(peer.iterate, lambda: matching(*stop), "recording control after hold/resume")
+                      ui.evidence(args.results, "03-resumed-recording")
+                      click(stop_button)
+                      await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stop reflected in UI")
+                      ui.evidence(args.results, "04-stopped")
+                      click(await_event(peer.iterate, lambda: matching(*more), "More options again"))
+                      click(await_event(peer.iterate, lambda: matching(*record), "Resume recording manually"))
+                      stop_button = await_event(peer.iterate, lambda: matching(*stop), "recording resumed")
+                      wait_until = time.monotonic() + 2
+                      await_event(peer.iterate, lambda: time.monotonic() >= wait_until, "more recorded audio")
+                      ui.evidence(args.results, "05-resumed-manually")
+                      click(stop_button)
+                      await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stopped again")
+                      peer.hang_up(call)
+                      await_event(peer.iterate, lambda: not sdk.linphone_core_get_calls(peer.core), "call to end")
+                      files = captures() - before
+                      if len(files) != 1:
+                          raise RuntimeError(f"Expected a single file across stop/resume, got {files}")
+                      recorded = next(iter(files))
+                      verify_mkv(recorded)
+                      (args.results / "manual-recording.mkv").write_bytes(recorded.read_bytes())
+                      print("PASS: real SIP, manual start/stop/resume, visible stop control, and one decodable mono file",
+                            flush=True)
+                  except Exception:
+                      try:
+                          if ui is not None:
+                              ui.evidence(args.results, "failure")
+                      except Exception as diagnostic_error:
+                          print(f"UI diagnostic unavailable: {diagnostic_error!r}", flush=True)
+                      log.flush()
+                      print((args.results / "app.log").read_text(errors="replace")[-20000:], flush=True)
+                      raise
+                  finally:
+                      if app.poll() is None:
+                          app.terminate()
+                          app.wait(timeout=10)
+          
+          
+          if __name__ == "__main__":
+              parser = argparse.ArgumentParser(description=__doc__)
+              for name in ("package", "profile", "documents", "results"):
+                  parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
+              args = parser.parse_args()
+              args.results.mkdir(parents=True, exist_ok=True)
+              faulthandler.dump_traceback_later(160, exit=True)
+              try:
+                  verify_packaged_app(args)
+              finally:
+                  faulthandler.cancel_dump_traceback_later()
+          PY
+      - name: Real SIP and recorder controls on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$PWD/package/squashfs-root/usr/lib"
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 qualify.py --package package/squashfs-root --profile profile --documents profile/Documents --results evidence 2>&1 | tee evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recorder-ui-sip-evidence-${{ matrix.platform }}
+          path: evidence/
+          retention-days: 14
