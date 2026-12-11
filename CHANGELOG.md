@@ -10,6 +10,11 @@ Group changes to describe their impact on the project, as follows:
     Fixed for any bug fixes.
     Security to invite users to upgrade in case of vulnerabilities.
 
+## [Unreleased]
+
+### Fixed
+- Automatic call recording starts on the first media connection for an eligible one-to-one call. Resuming the call or renegotiating media does not restart recording after a manual stop.
+
 ## [6.2.5] 2026-11-24
 
 ### Added
