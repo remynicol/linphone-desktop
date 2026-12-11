@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 180
     env:
       SDK_SHA: dde596165b4d1b914d1ca6e1a453a73b82332e25
-      APP_SHA: 184d47b92b8f088b19624a1b11759c6b9bc8c052
+      APP_SHA: c5cc861e9cc8e2cbb44b615dcc1de4f42e902085
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       SCCACHE_CACHE_SIZE: 3G
       SCCACHE_GHA_ENABLED: 'false'
@@ -297,7 +297,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 184d47b92b8f088b19624a1b11759c6b9bc8c052
+          ref: c5cc861e9cc8e2cbb44b615dcc1de4f42e902085
           persist-credentials: false
       - run: cmake -S tests -B build-desktop-tests -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-desktop-tests --config Release
