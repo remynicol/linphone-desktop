@@ -1,0 +1,353 @@
+name: Linux application call acceptance (Desktop PR 10)
+on:
+  push:
+    branches: [ci/pr10-linux-call-acceptance]
+    paths: [.github/workflows/pr10-linux-call-acceptance.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [enabled, disabled]
+    steps:
+      - name: Fetch and hash-check exact candidate artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/remynicol/linphone-desktop/actions/artifacts/16511661774/zip -o app.zip
+          echo 'bde43559910ca3c147d42b9f4e94b50724e181a3ce7cc8909b188b54e038701c  app.zip' | sha256sum -c
+          unzip -q app.zip -d package
+          image=$(find package -type f -name '*.AppImage' -print -quit)
+          test -n "$image"
+          chmod +x "$image"
+          "$image" --appimage-extract >/dev/null
+          file squashfs-root/usr/bin/linphone | grep x86-64
+      - name: Set up virtual display and audio
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install xvfb xauth pulseaudio ffmpeg libxcb-cursor0 libxcb-xkb1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=linphone_ci
+          pactl set-default-sink linphone_ci
+          pactl set-default-source linphone_ci.monitor
+      - name: Verify local SIP, readable recording and hold/resume
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          cat > qualify.py <<'PY'
+          """Verify automatic recording in a packaged Linux desktop application."""
+          
+          import argparse
+          import array
+          import ctypes
+          import faulthandler
+          import math
+          import os
+          from pathlib import Path
+          import re
+          import socket
+          import subprocess
+          import time
+          import wave
+          
+          
+          POINTER = ctypes.c_void_p
+          STRING = ctypes.c_char_p
+          INT = ctypes.c_int
+          BOOL = ctypes.c_ubyte
+          STREAMS_RUNNING = 8
+          PAUSED = 10
+          SAMPLE_RATE = 8000
+          
+          
+          def load_sdk(path):
+              if os.name == "nt":
+                  # Keep the DLL search path active for the lifetime of the test process.
+                  dll_directory = os.add_dll_directory(str(path.parent))
+              else:
+                  dll_directory = None
+              sdk = ctypes.CDLL(str(path))
+              sdk.dll_directory = dll_directory
+              signatures = {
+                  "linphone_factory_get": (POINTER,),
+                  "linphone_factory_create_core_3": (POINTER, POINTER, STRING, STRING, POINTER),
+                  "linphone_core_set_use_files": (None, POINTER, BOOL),
+                  "linphone_core_set_play_file": (None, POINTER, STRING),
+                  "linphone_core_enable_video_capture": (None, POINTER, BOOL),
+                  "linphone_core_enable_video_display": (None, POINTER, BOOL),
+                  "linphone_core_start": (INT, POINTER),
+                  "linphone_core_stop": (None, POINTER),
+                  "linphone_core_unref": (None, POINTER),
+                  "linphone_core_iterate": (None, POINTER),
+                  "linphone_core_get_calls": (POINTER, POINTER),
+                  "linphone_core_invite": (POINTER, POINTER, STRING),
+                  "linphone_call_get_state": (INT, POINTER),
+                  "linphone_call_pause": (INT, POINTER),
+                  "linphone_call_resume": (INT, POINTER),
+                  "linphone_call_terminate": (INT, POINTER),
+              }
+              for name, (return_type, *arguments) in signatures.items():
+                  function = getattr(sdk, name)
+                  function.restype = return_type
+                  function.argtypes = arguments
+              return sdk
+          
+          
+          def config(port, automatically_record=False):
+              return f"""[sip]
+          sip_port={port}
+          sip_tcp_port=0
+          sip_tls_port=0
+          guess_hostname=0
+          contact=sip:qualification@127.0.0.1
+          use_ipv6=0
+          
+          [video]
+          enabled=0
+          automatically_accept=0
+          automatically_initiate=0
+          
+          [net]
+          force_ice_disablement=1
+          
+          [storage]
+          uri=null
+          call_logs_db_uri=null
+          friends_db_uri=null
+          zrtp_secrets_db_uri=null
+          
+          [ui]
+          auto_answer=1
+          automatically_record_calls={int(automatically_record)}
+          """
+          
+          
+          def unused_port():
+              with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                  sock.bind(("127.0.0.1", 0))
+                  return sock.getsockname()[1]
+          
+          
+          def tone_fixture(path):
+              samples = array.array("h")
+              for frequency, seconds in [(400, 3), (900, 4), (1200, 8)]:
+                  samples.extend(
+                      int(12000 * math.sin(math.tau * frequency * i / SAMPLE_RATE))
+                      for i in range(SAMPLE_RATE * seconds)
+                  )
+              with wave.open(str(path), "wb") as stream:
+                  stream.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+                  stream.writeframes(samples.tobytes())
+          
+          
+          class Peer:
+              def __init__(self, sdk, directory, source):
+                  self.sdk = sdk
+                  self.port = unused_port()
+                  directory.mkdir()
+                  path = directory / "linphonerc"
+                  path.write_text(config(self.port), encoding="utf-8")
+                  self.core = sdk.linphone_factory_create_core_3(
+                      sdk.linphone_factory_get(), str(path).encode(), None, None
+                  )
+                  if not self.core:
+                      raise RuntimeError("Could not create the SIP loopback peer")
+                  sdk.linphone_core_set_use_files(self.core, True)
+                  sdk.linphone_core_set_play_file(self.core, str(source).encode())
+                  sdk.linphone_core_enable_video_capture(self.core, False)
+                  sdk.linphone_core_enable_video_display(self.core, False)
+                  if sdk.linphone_core_start(self.core) != 0:
+                      sdk.linphone_core_unref(self.core)
+                      raise RuntimeError("Could not start the SIP loopback peer")
+          
+              def __enter__(self):
+                  return self
+          
+              def __exit__(self, *_):
+                  self.sdk.linphone_core_stop(self.core)
+                  self.sdk.linphone_core_unref(self.core)
+          
+              def iterate(self):
+                  self.sdk.linphone_core_iterate(self.core)
+          
+              def invite(self, port):
+                  address = f"sip:qualification@127.0.0.1:{port};transport=udp"
+                  call = self.sdk.linphone_core_invite(self.core, address.encode())
+                  if not call:
+                      raise RuntimeError("The SIP peer could not start a local call")
+                  return call
+          
+              def state(self, call):
+                  return self.sdk.linphone_call_get_state(call)
+          
+              def hang_up(self, call):
+                  if self.sdk.linphone_call_terminate(call) != 0:
+                      raise RuntimeError("Could not hang up the local call")
+          
+          
+          def await_event(iterate, predicate, description, timeout=20):
+              print(f"Waiting for {description}", flush=True)
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  iterate()
+                  result = predicate()
+                  if result:
+                      return result
+                  time.sleep(0.02)
+              raise RuntimeError(f"Timed out waiting for {description}")
+          
+          
+          def tone_strength(samples, frequency):
+              angle = math.tau * frequency / SAMPLE_RATE
+              real = sum(value * math.cos(angle * i) for i, value in enumerate(samples))
+              imag = sum(value * math.sin(angle * i) for i, value in enumerate(samples))
+              return math.hypot(real, imag) / len(samples)
+          
+          
+          def verify_tones(samples):
+              for start, frequency, unwanted in [(0.8, 400, 900), (3.7, 900, 400)]:
+                  offset = round(start * SAMPLE_RATE)
+                  length = round(0.6 * SAMPLE_RATE)
+                  window = samples[offset : offset + length]
+                  if len(window) != length:
+                      raise RuntimeError(f"Missing audio samples at {start:.1f} s")
+                  actual, other = (tone_strength(window, tone) for tone in (frequency, unwanted))
+                  print(f"{start:.1f} s: expected {frequency} Hz = {actual:.4f}, {unwanted} Hz = {other:.4f}", flush=True)
+                  if actual < 0.002 or actual < 4 * other:
+                      raise RuntimeError(f"Missing the distinct {frequency} Hz tone at {start:.1f} s")
+          
+          
+          def verify_mkv(path):
+              decoder_env = os.environ.copy()
+              decoder_env.pop("LD_LIBRARY_PATH", None)
+              probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                                      "stream=channels", "-of", "csv=p=0", path],
+                                     env=decoder_env, capture_output=True, timeout=15, check=True)
+              if probe.stdout.strip() != b"1":
+                  raise RuntimeError(f"Expected a single mono channel, got {probe.stdout!r}")
+              result = subprocess.run(
+                  ["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1",
+                   "-ar", str(SAMPLE_RATE), "-f", "f32le", "-"],
+                  env=decoder_env, capture_output=True, timeout=15,
+              )
+              if result.returncode:
+                  raise RuntimeError(f"FFmpeg could not decode {path.name}: {result.stderr.decode(errors='replace')}")
+              samples = array.array("f")
+              samples.frombytes(result.stdout)
+              verify_tones(samples)
+              if len(samples) < 6.5 * SAMPLE_RATE:
+                  raise RuntimeError('No usable audio extension after the hold/resume')
+          
+          
+          def verify_linux_app(args):
+              root = args.package
+              sdk_path = root / "usr/lib/liblinphone.so.10"
+              assert sdk_path.is_file(), sdk_path
+              sdk = load_sdk(sdk_path)
+              factory = sdk.linphone_factory_get()
+              if hasattr(sdk, "linphone_factory_set_top_resources_dir"):
+                  config_fn = sdk.linphone_factory_set_top_resources_dir
+                  config_fn.argtypes, config_fn.restype = [POINTER, STRING], None
+                  config_fn(factory, str(root / "usr/share").encode())
+              documents = args.documents / "linphone" / "captures"
+              port = unused_port()
+              home = args.profile
+              home.mkdir()
+              xdg, data = home / ".config", home / ".local/share"
+              for path in [xdg / "linphone/linphonerc", xdg / "linphonerc",
+                           xdg / "Belledonne Communications/linphone/linphonerc",
+                           home / ".linphonerc", data / "linphone/linphonerc"]:
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_text(config(port, automatically_record=not args.auto_off), encoding="utf-8")
+              (xdg / "user-dirs.dirs").write_text(f'XDG_DOCUMENTS_DIR="{args.documents}"\n')
+              args.documents.mkdir()
+              source = args.results / "tones.wav"
+              tone_fixture(source)
+              env = os.environ.copy()
+              env.update(HOME=str(home), XDG_CONFIG_HOME=str(xdg), XDG_DATA_HOME=str(data),
+                         QT_QPA_PLATFORM="xcb", QT_QUICK_BACKEND="software", APPDIR=str(root))
+              with (args.results / "app.log").open("w") as log, Peer(sdk, args.results / "peer", source) as peer:
+                  app = subprocess.Popen([root / "AppRun", "--verbose"], cwd=root / "usr", env=env,
+                                         stdout=log, stderr=subprocess.STDOUT)
+                  try:
+                      def listener_ready():
+                          if app.poll() is not None:
+                              raise RuntimeError(f"Linphone exited with status {app.returncode}")
+                          return any(line.split()[1].endswith(f":{port:04X}")
+                                     for line in Path("/proc/net/udp").read_text().splitlines()[1:])
+          
+                      def captures():
+                          return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
+          
+                      await_event(peer.iterate, listener_ready, "the application's SIP socket")
+                      before = captures()
+                      call = peer.invite(port)
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
+                      connected = time.monotonic()
+                      if not args.auto_off:
+                          await_event(peer.iterate, lambda: captures() - before, "automatic recording file", 5)
+                      await_event(peer.iterate, lambda: time.monotonic() - connected >= 5, "distinct first tones")
+                      if sdk.linphone_call_pause(call) != 0:
+                          raise RuntimeError("Could not place the call on hold")
+                      await_event(peer.iterate, lambda: peer.state(call) == PAUSED, "call to pause")
+                      if sdk.linphone_call_resume(call) != 0:
+                          raise RuntimeError("Could not resume the call")
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "call to resume")
+                      resumed = time.monotonic()
+                      await_event(peer.iterate, lambda: time.monotonic() - resumed >= 3, "post-resume audio")
+                      peer.hang_up(call)
+                      await_event(peer.iterate, lambda: not sdk.linphone_core_get_calls(peer.core), "call to end")
+                      deadline = time.monotonic() + 2
+                      await_event(peer.iterate, lambda: time.monotonic() >= deadline, "application to finish hangup")
+                      files = captures() - before
+                      if args.auto_off:
+                          if files:
+                              raise RuntimeError(f"Recording despite OFF: {files}")
+                          print("PASS: incoming SIP call and hold/resume with auto OFF produce no MKV", flush=True)
+                      else:
+                          if len(files) != 1:
+                              raise RuntimeError(f"Expected one recording, found {files}")
+                          recorded = next(iter(files))
+                          verify_mkv(recorded)
+                          (args.results / "incoming-stock.mkv").write_bytes(recorded.read_bytes())
+                          print("PASS: one readable mono capture, preserved tones, and audio after hold/resume", flush=True)
+                  except Exception:
+                      log.flush()
+                      print((args.results / "app.log").read_text(errors="replace")[-20000:], flush=True)
+                      raise
+                  finally:
+                      if app.poll() is None:
+                          app.terminate()
+                          app.wait(timeout=10)
+          
+          
+          if __name__ == "__main__":
+              parser = argparse.ArgumentParser(description=__doc__)
+              for name in ("package", "profile", "documents", "results"):
+                  parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
+              parser.add_argument("--auto-off", action="store_true")
+              args = parser.parse_args()
+              args.results.mkdir(parents=True, exist_ok=True)
+              faulthandler.dump_traceback_later(100, exit=True)
+              try:
+                  verify_linux_app(args)
+              finally:
+                  faulthandler.cancel_dump_traceback_later()
+          PY
+          export LD_LIBRARY_PATH="$PWD/squashfs-root/usr/lib"
+          args=()
+          [[ "$MODE" != disabled ]] || args+=(--auto-off)
+          mkdir -p evidence
+          printf 'Desktop candidate c5cc861e9cc8e2cbb44b615dcc1de4f42e902085; package workflow 48759513843, artifact 16511661774\n' > evidence/provenance.txt
+          xvfb-run -a /usr/bin/python3 qualify.py --package squashfs-root --profile profile --documents profile/Documents --results evidence "${args[@]}" 2>&1 | tee evidence/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-call-evidence-${{ matrix.mode }}
+          path: evidence/
+          retention-days: 14
