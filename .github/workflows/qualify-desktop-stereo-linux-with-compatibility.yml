@@ -472,8 +472,17 @@ jobs:
                       log.flush()
                       if "Auto answer is enabled, accepting incoming call" not in (args.results / "app.log").read_text(errors="replace"):
                           raise RuntimeError("The correct app auto-answer path did not appear in the log")
-                      title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
-                                          "AT-SPI visible call window for the exact AppImage PID", 15)
+                      title = linux_ui(app.pid, "call-window")
+                      if not title:
+                          # The app can answer before CallList publishes its GUI object.
+                          # Open the proved ongoing-call banner, never a generic Contacts action.
+                          banner_label = "Ongoing call: qualification"
+                          await_event(peer.iterate, lambda: linux_ui(app.pid, "match", banner_label),
+                                      "exact ongoing-call banner in Linphone", 7)
+                          if not linux_ui(app.pid, "click", banner_label):
+                              raise RuntimeError("The exact ongoing-call banner could not be activated")
+                          title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
+                                              "AT-SPI visible call window for the exact AppImage PID", 10)
                       print(f"Verified AT-SPI call window: PID={app.pid} title={title!r}", flush=True)
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
@@ -500,6 +509,11 @@ jobs:
                       verify_capture(recorded, args.mode)
                       (args.results / f"{args.mode}.mkv").write_bytes(recorded.read_bytes())
                   except Exception:
+                      try:
+                          names = linux_ui(app.pid, "list")
+                          (args.results / "failure-a11y.txt").write_text("\n".join(names), encoding="utf-8")
+                      except Exception as error:
+                          print(f"AT-SPI diagnostic unavailable: {error}", flush=True)
                       clean_env = os.environ.copy()
                       clean_env.pop("LD_LIBRARY_PATH", None)
                       clean_env.pop("LD_PRELOAD", None)
@@ -580,6 +594,8 @@ jobs:
           path: |
             recording.log
             results/app.log
+            results/failure.png
+            results/failure-a11y.txt
             results/*.mkv
           if-no-files-found: ignore
           retention-days: 10
