@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(uname -m)" = x86_64
-          python -m pip install pyobjc-framework-Quartz
+          python -m pip install pyobjc-framework-ApplicationServices
           cd package
           shasum -c SHA256SUMS
           dmg=$(find . -type f -name '*.dmg' -print -quit)
@@ -309,7 +309,7 @@ jobs:
                       from pywinauto import Desktop
                       self.desktop = Desktop(backend="uia")
                   elif sys.platform == "darwin":
-                      import Quartz as q
+                      import ApplicationServices as q
                       self.q = q
                       if not q.AXIsProcessTrusted():
                           raise RuntimeError("macOS runner has not granted Accessibility permission to the test process")
