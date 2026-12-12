@@ -96,7 +96,10 @@ jobs:
           printf 'Workflow run=%s\n' "$GITHUB_RUN_ID" >> evidence/test-provenance.txt
           printf 'Package run=%s; artifact=%s\n' "$PACKAGE_RUN_ID" "$PACKAGE_ARTIFACT_ID" >> evidence/test-provenance.txt
           cat > qualify.py <<'PY'
-          """Verify recorder indicator and manual recording commands in the packaged Intel macOS application."""
+          """Verify Intel macOS recorder controls via a native auto-answered synthetic SIP call.
+
+          This route does not test the Welcome screen or manual incoming-call popup.
+          """
           
           import argparse
           import array
@@ -180,7 +183,7 @@ jobs:
           zrtp_secrets_db_uri=null
           
           [ui]
-          auto_answer=0
+          auto_answer=1
           automatically_record_calls={int(automatically_record)}
           """
           
@@ -340,7 +343,7 @@ jobs:
 
                   return window_is_visible
           
-              def nodes(self):
+              def nodes(self, *, call_window_only=False):
                   if os.name == "nt":
                       for w in self.desktop.windows(process=self.pid, visible_only=True):
                           for n in w.descendants(cache_enable=True):
@@ -355,6 +358,10 @@ jobs:
                           error, data = q.AXUIElementCopyAttributeValue(node, key, None)
                           return data if error == 0 else None
                       queue = list(attr(self.app, "AXWindows") or [])
+                      if call_window_only:
+                          queue = [window for window in queue if "callwith" in
+                                   "".join(ch for ch in str(attr(window, "AXTitle") or "").casefold() if ch.isalnum())
+                                   and not attr(window, "AXMinimized")]
                       while queue:
                           n = queue.pop()
                           queue.extend(attr(n, "AXChildren") or [])
@@ -380,11 +387,11 @@ jobs:
                           except (RuntimeError, LookupError):
                               continue
           
-              def matching(self, *labels):
+              def matching(self, *labels, call_window_only=False):
                   def normalized(value):
                       return "".join(ch for ch in value.casefold() if ch.isalnum())
                   wanted = {normalized(x) for x in labels}
-                  for name, node in self.nodes():
+                  for name, node in self.nodes(call_window_only=call_window_only):
                       if normalized(name) in wanted:
                           return node
                   return None
@@ -503,21 +510,27 @@ jobs:
                           return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
           
                       await_event(peer.iterate, listener_ready, "the application's SIP socket", 45)
-                      ui = DesktopUI(app)
-                      if sys.platform == "darwin":
-                          visible = ui.activate_exact_mac_app(args.package)
-                          await_event(peer.iterate, visible, "an onscreen window of the exact Linphone PID", 15)
-                      matching, click = ui.matching, ui.click
-                      skip = await_event(peer.iterate, lambda: matching("Skip", "Passer"), "fresh-profile Welcome Skip control", 45)
-                      ui.evidence(args.results, "00-welcome")
-                      click(skip)
-                      await_event(peer.iterate, lambda: not matching("Skip", "Passer"), "Welcome window dismissal", 30)
                       before = captures()
                       call = peer.invite(port)
-                      answer = ("Accept call", "Accept the call", "Answer", "Answer call", "Accept", "Accepter l'appel", "call_action_accept_call", "acceptCallButton")
-                      ui.evidence(args.results, "00-incoming")
-                      click(await_event(peer.iterate, lambda: matching(*answer), "incoming call Accept button", 35))
-                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call explicitly accepted")
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING,
+                                  "incoming audio call via native app auto-answer")
+                      log.flush()
+                      if "Auto answer is enabled, accepting incoming call" not in (args.results / "app.log").read_text(errors="replace"):
+                          raise RuntimeError("The correct app auto-answer path did not appear in the log")
+                      ui = DesktopUI(app)
+                      visible = ui.activate_exact_mac_app(args.package)
+                      await_event(peer.iterate, visible, "an onscreen window of the exact Linphone PID", 15)
+                      if not any(ui.nodes(call_window_only=True)):
+                          # If the CallModel hasn't populated yet, open the exact ongoing-call banner.
+                          # Never use the generic Contacts More Options control.
+                          ongoing = await_event(peer.iterate, lambda: ui.matching("Ongoing call: qualification"),
+                                                "exact ongoing-call banner in Linphone", 7)
+                          ui.click(ongoing)
+                          await_event(peer.iterate, lambda: any(ui.nodes(call_window_only=True)),
+                                      "named call window for the exact Linphone PID", 10)
+                      matching = lambda *labels: ui.matching(*labels, call_window_only=True)
+                      click = ui.click
+
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
                       record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
                                 "call_action_record")
@@ -547,7 +560,7 @@ jobs:
                       stop_button = await_event(peer.iterate, lambda: matching(*stop), "recording control after hold/resume")
                       ui.evidence(args.results, "03-resumed-recording")
                       click(stop_button)
-                      await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stop reflected in UI")
+                      await_event(peer.iterate, lambda: any(ui.nodes(call_window_only=True)) and not matching(*stop, *banner), "recording stop reflected in UI")
                       ui.evidence(args.results, "04-stopped")
                       click(await_event(peer.iterate, lambda: matching(*more), "More options again"))
                       click(await_event(peer.iterate, lambda: matching(*record), "Resume recording manually"))
