@@ -144,6 +144,14 @@ jobs:
           """
 
 
+          def app_profile(profile):
+              # Open the application, not onboarding, without registering with any server.
+              return (profile.replace("[sip]\n", "[sip]\ndefault_proxy=0\n", 1)
+                             .replace("\nauto_answer=0\n", "\nauto_answer=1\n", 1)
+                      + "\n[proxy_0]\nreg_identity=sip:qualification@127.0.0.1\n"
+                        "reg_proxy=sip:127.0.0.1;transport=udp\nreg_sendregister=0\n")
+
+
           def unused_port():
               with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                   sock.bind(("127.0.0.1", 0))
@@ -273,6 +281,21 @@ jobs:
               roots = [desk.getChildAtIndex(i) for i in range(desk.childCount)]
               stack = [node for node in roots if node is not None and
                        Atspi.Accessible.get_process_id(node) == int(pid)]
+              if operation in {"call-window", "absent"}:
+                  # An inaccessible tree must never count as a stopped recorder.
+                  windows = []
+                  for app_root in stack:
+                      for idx in range(app_root.childCount):
+                          window = app_root.getChildAtIndex(idx)
+                          if window is None:
+                              continue
+                          title = window.name or ""
+                          if window.getState().contains(pyatspi.STATE_SHOWING) and "callwith" in norm(title):
+                              windows.append(window)
+                  if operation == "call-window" or not windows:
+                      print(json.dumps(windows[0].name if windows else False))
+                      return
+                  stack = windows
               seen = []
               visited = 0
               while stack and visited < 5000:
@@ -295,8 +318,8 @@ jobs:
                       if operation == "list":
                           seen.extend(names)
                       elif any(norm(name) in wanted for name in names):
-                          if operation == "match":
-                              print(json.dumps(True))
+                          if operation in {"match", "absent"}:
+                              print(json.dumps(operation == "match"))
                               return
                           try:
                               acts = node.queryAction()
@@ -313,8 +336,14 @@ jobs:
                           print(json.dumps(True))
                           return
                   except (RuntimeError, LookupError, TypeError):
+                      if operation == "absent":
+                          print(json.dumps(False))
+                          return
                       continue
-              print(json.dumps(sorted(set(seen)) if operation == "list" else False))
+              if operation == "list":
+                  print(json.dumps(sorted(set(seen))))
+              else:
+                  print(json.dumps(operation == "absent" and visited > 1 and not stack))
 
 
           def linux_ui(pid, operation, *labels):
@@ -477,7 +506,7 @@ jobs:
               for path in profiles:
                   path.parent.mkdir(parents=True, exist_ok=True)
                   with path.open("x", encoding="utf-8") as output:
-                      output.write(config(port, automatically_record=False))
+                      output.write(app_profile(config(port, automatically_record=False)))
               args.documents.mkdir(parents=True, exist_ok=True)
               assert executable.is_file(), executable
               assert sdk_path.is_file(), sdk_path
@@ -515,26 +544,29 @@ jobs:
                           return set(home.rglob("*.mkv")) | set(documents.glob("*.mkv"))
 
                       await_event(peer.iterate, listener_ready, "the application's SIP socket")
-                      skip = await_event(peer.iterate, lambda: matching("Skip", "Passer"), "fresh-profile Welcome Skip control", 45)
-                      ui.evidence(args.results, "00-welcome")
-                      click(skip)
-                      await_event(peer.iterate, lambda: not matching("Skip", "Passer"), "Welcome window dismissal", 30)
                       before = captures()
                       call = peer.invite(port)
-                      answer = ("Accept call", "Accept the call", "Answer", "Answer call", "Accept", "Accepter l'appel", "call_action_accept_call", "acceptCallButton")
-                      ui.evidence(args.results, "00-incoming")
-                      click(await_event(peer.iterate, lambda: matching(*answer), "incoming call Accept button", 35))
-                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call explicitly accepted")
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING,
+                                  "incoming audio call via the app's auto-answer setting")
+                      log.flush()
+                      if "Auto answer is enabled, accepting incoming call" not in (args.results / "app.log").read_text(errors="replace"):
+                          raise RuntimeError("The correct app auto-answer path did not appear in the log")
+                      title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
+                                          "AT-SPI visible call window for the exact AppImage PID", 15)
+                      print(f"Verified AT-SPI call window: PID={app.pid} title={title!r}", flush=True)
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
                       record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
                                 "call_action_record")
-                      stop = ("Stop recording", "Stop the recording", "Stop call recording",
+                      stop = ("Stop recording", "Stop the recording", "Stop call recording", "End recording",
                               "Arrêter l'enregistrement", "Terminer l'enregistrement",
                               "stop_recording_accessible_name", "call_stop_recording")
                       banner = ("You are recording the call", "Vous enregistrez l’appel",
                                 "Vous enregistrez l'appel", "call_user_is_recording")
+                      def recorder_inactive():
+                          return linux_ui(app.pid, "absent", *stop, *banner)
+
                       ui.evidence(args.results, "01-connected")
-                      if captures() != before or matching(*stop, *banner):
+                      if captures() != before or not recorder_inactive():
                           raise RuntimeError("The recorder should not run before a manual command")
 
                       click(await_event(peer.iterate, lambda: matching(*more), "More options"))
@@ -554,7 +586,7 @@ jobs:
                       stop_button = await_event(peer.iterate, lambda: matching(*stop), "recording control after hold/resume")
                       ui.evidence(args.results, "03-resumed-recording")
                       click(stop_button)
-                      await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stop reflected in UI")
+                      await_event(peer.iterate, recorder_inactive, "recording stop reflected in UI")
                       ui.evidence(args.results, "04-stopped")
                       click(await_event(peer.iterate, lambda: matching(*more), "More options again"))
                       click(await_event(peer.iterate, lambda: matching(*record), "Resume recording manually"))
@@ -563,7 +595,7 @@ jobs:
                       await_event(peer.iterate, lambda: time.monotonic() >= wait_until, "more recorded audio")
                       ui.evidence(args.results, "05-resumed-manually")
                       click(stop_button)
-                      await_event(peer.iterate, lambda: not matching(*stop, *banner), "recording stopped again")
+                      await_event(peer.iterate, recorder_inactive, "recording stopped again")
                       peer.hang_up(call)
                       await_event(peer.iterate, lambda: not sdk.linphone_core_get_calls(peer.core), "call to end")
                       files = captures() - before
@@ -625,7 +657,7 @@ jobs:
               if grep -F '=> not found' "$RUNNER_TEMP/qual-ldd.txt"; then exit 1; fi
             fi
           done
-          dbus-run-session -- xvfb-run -a env QUAL_PACKAGED_SDK="$sdk" \
+          xvfb-run -a dbus-run-session -- env QUAL_PACKAGED_SDK="$sdk" \
             LD_LIBRARY_PATH="$root/usr/lib:$root/usr/lib/x86_64-linux-gnu" \
             /usr/bin/python3 qualify.py --package "$root" --profile profile --documents profile/Documents \
             --results evidence 2>&1 | tee evidence/recorder-linux.log
