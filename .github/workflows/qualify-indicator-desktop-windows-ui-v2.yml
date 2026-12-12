@@ -138,7 +138,7 @@ jobs:
           zrtp_secrets_db_uri=null
           
           [ui]
-          auto_answer=0
+          auto_answer=1
           automatically_record_calls={int(automatically_record)}
           """
           
@@ -437,22 +437,17 @@ jobs:
                       ui.evidence(args.results, "00-ready")
                       before = captures()
                       call = peer.invite(port)
-                      # The hosted runner does not expose the incoming toast to UIA.
-                      # Answer via the packaged app's supported single-instance CLI, not the peer's SDK.
-                      await_event(peer.iterate, lambda: "ringing for 1 seconds" in
+                      # Use the app's built-in answer path, which prepares the MKV file.
+                      # The response popup itself is not covered; recording stays manual.
+                      await_event(peer.iterate, lambda: "Auto answer is enabled, accepting incoming call" in
                                   (args.results / "app.log").read_text(errors="replace"),
-                                  "incoming local SIP call ringing in main process", 12)
-                      result = subprocess.run([executable, "accept"], cwd=executable.parent, env=env,
-                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
-                      if result.returncode:
-                          raise RuntimeError(f"Linphone CLI returned {result.returncode}: {result.stdout!r}")
-                      await_event(peer.iterate, lambda: "Detecting cli command: `accept`" in
-                                  (args.results / "app.log").read_text(errors="replace"),
-                                  "primary app acknowledged the accept IPC command", 8)
-                      print("Local SIP accepted through packaged app CLI; incoming popup UI not tested", flush=True)
-                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call explicitly accepted")
-                      current_call = "Ongoing call: qualification"
-                      click(await_event(peer.iterate, lambda: matching(current_call), "ongoing call banner", 12))
+                                  "application auto-answer with call parameters", 12)
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call accepted by the application")
+                      from pywinauto import Desktop
+                      if not any(" - call with " in w.window_text().casefold() for w in
+                                 Desktop(backend="win32").windows(process=app.pid, visible_only=True)):
+                          current_call = "Ongoing call: qualification"
+                          click(await_event(peer.iterate, lambda: matching(current_call), "ongoing call banner", 12))
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
                       record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
                                 "call_action_record")
