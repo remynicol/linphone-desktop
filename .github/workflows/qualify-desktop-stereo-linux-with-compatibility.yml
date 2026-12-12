@@ -64,13 +64,13 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2 libxcb-xkb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2 libxcb-xkb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
 
       - name: Write portable loopback harness
         shell: bash
         run: |
           cat > qualify.py <<'PY'
-          """Verify automatic recording in a packaged Windows desktop application."""
+          """Verify manual recording and mono/stereo separation on a pinned Linux AppImage."""
           
           import argparse
           import array
@@ -162,6 +162,14 @@ jobs:
           """
           
           
+          def app_profile(profile):
+              # Open the application, not onboarding, without registering with any server.
+              return (profile.replace("[sip]\n", "[sip]\ndefault_proxy=0\n", 1)
+                             .replace("\nauto_answer=0\n", "\nauto_answer=1\n", 1)
+                      + "\n[proxy_0]\nreg_identity=sip:qualification@127.0.0.1\n"
+                        "reg_proxy=sip:127.0.0.1;transport=udp\nreg_sendregister=0\n")
+
+
           def unused_port():
               with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                   sock.bind(("127.0.0.1", 0))
@@ -288,6 +296,19 @@ jobs:
               roots = [desk.getChildAtIndex(i) for i in range(desk.childCount)]
               stack = [node for node in roots if node is not None and
                        Atspi.Accessible.get_process_id(node) == int(pid)]
+              if operation == "call-window":
+                  # Fail closed: verify a visible, named call window under this exact process.
+                  for app_root in stack:
+                      for i in range(app_root.childCount):
+                          window = app_root.getChildAtIndex(i)
+                          if window is None:
+                              continue
+                          title = window.name or ""
+                          if window.getState().contains(pyatspi.STATE_SHOWING) and "callwith" in norm(title):
+                              print(json.dumps(title))
+                              return
+                  print(json.dumps(False))
+                  return
               seen = []
               visited = 0
               while stack and visited < 5000:
@@ -407,7 +428,7 @@ jobs:
               for path in set(config_paths):
                   path.parent.mkdir(parents=True, exist_ok=True)
                   with path.open("x", encoding="utf-8") as output:
-                      output.write(config(port, stereo=args.mode == "stereo"))
+                      output.write(app_profile(config(port, stereo=args.mode == "stereo")))
               documents = args.documents / "linphone/captures"
               before = set(documents.glob("*.mkv"))
               source = args.results / "tones.wav"
@@ -445,23 +466,15 @@ jobs:
                                                  capture_output=True, text=True, timeout=5).stdout
                           return re.search(rf":{port}(?:\s|$)", table, re.M)
                       await_event(peer.iterate, listener_ready, "application SIP socket")
-                      try:
-                          skip = await_event(peer.iterate, lambda: controls(app.pid, ["Skip", "Passer"]),
-                                             "optional Welcome Skip control", 6)
-                          skip()
-                      except RuntimeError as err:
-                          if "Timed out waiting" not in str(err):
-                              raise
-                          print("No visible Welcome Skip control; continuing to exact call UI.", flush=True)
-                      else:
-                          await_event(peer.iterate, lambda: not controls(app.pid, ["Skip", "Passer"]),
-                                      "Welcome to close", 7)
                       call = peer.invite(port)
-                      answer = await_event(peer.iterate, lambda: controls(app.pid, ["Accept the call", "Accept call", "Answer", "Answer call",
-                                           "acceptCallButton", "Accept", "Accepter l'appel", "Décrocher", "Accepter"]),
-                                           "manual call acceptance control", 15)
-                      answer()
-                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
+                      await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING,
+                                  "incoming audio call via the app's auto-answer setting")
+                      log.flush()
+                      if "Auto answer is enabled, accepting incoming call" not in (args.results / "app.log").read_text(errors="replace"):
+                          raise RuntimeError("The correct app auto-answer path did not appear in the log")
+                      title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
+                                          "AT-SPI visible call window for the exact AppImage PID", 15)
+                      print(f"Verified AT-SPI call window: PID={app.pid} title={title!r}", flush=True)
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
                       record = controls(app.pid, ["Record call", "Enregistrer l'appel"])
@@ -486,6 +499,16 @@ jobs:
                       time.sleep(1)
                       verify_capture(recorded, args.mode)
                       (args.results / f"{args.mode}.mkv").write_bytes(recorded.read_bytes())
+                  except Exception:
+                      clean_env = os.environ.copy()
+                      clean_env.pop("LD_LIBRARY_PATH", None)
+                      clean_env.pop("LD_PRELOAD", None)
+                      try:
+                          subprocess.run(["import", "-window", "root", str(args.results / "failure.png")],
+                                         check=False, env=clean_env, timeout=5)
+                      except (OSError, subprocess.TimeoutExpired) as error:
+                          print(f"Screenshot unavailable: {error}", flush=True)
+                      raise
                   finally:
                       if app.poll() is None:
                           app.terminate()
@@ -543,7 +566,7 @@ jobs:
           pulseaudio --start
           home="$RUNNER_TEMP/test-home"
           mkdir -p "$home/Documents"
-          dbus-run-session -- xvfb-run -a env APPDIR="$root" QT_QUICK_BACKEND=software \
+          xvfb-run -a dbus-run-session -- env APPDIR="$root" QT_QUICK_BACKEND=software \
             LD_LIBRARY_PATH="$root/usr/lib:$root/usr/lib/x86_64-linux-gnu" \
             /usr/bin/python3 "$GITHUB_WORKSPACE/qualify.py" \
             --executable "$root/AppRun" --sdk "$sdk" --resources "$root" \
