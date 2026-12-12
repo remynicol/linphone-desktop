@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2 libxcb-xkb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick xdotool xvfb xauth pulseaudio dbus-x11 at-spi2-core python3-pyatspi libxcb-cursor0 libxcb-xinerama0 libxkbcommon-x11-0 libpulse0 libasound2 libxcb-xkb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libopengl0 libegl1 libglx0 libgl1 libgl1-mesa-dri
 
       - name: Write portable loopback harness
         shell: bash
@@ -284,6 +284,29 @@ jobs:
                   raise AssertionError("Missing or incorrectly routed remote 900 Hz tone")
           
           
+          def click_exact_record_pointer(pid, x, y):
+              # Stereo's Qt Quick checkable item requires toggled, not just clicked.
+              found = subprocess.run(["xdotool", "search", "--onlyvisible", "--all", "--pid", str(pid),
+                                      "--name", "^Linphone - Call with qualification$"],
+                                     capture_output=True, text=True, timeout=1)
+              ids = {window for window in found.stdout.splitlines() if window.isdecimal()}
+              if found.returncode or len(ids) != 1:
+                  return False
+              win = next(iter(ids))
+              data = subprocess.run(["xdotool", "getwindowgeometry", "--shell", win], capture_output=True,
+                                    text=True, timeout=1, check=True).stdout
+              geom = {key: int(val) for key, val in re.findall(r"^(X|Y|WIDTH|HEIGHT)=(-?\d+)$", data, re.M)}
+              if geom.keys() != {"X", "Y", "WIDTH", "HEIGHT"}:
+                  return False
+              if not (geom["X"] <= x < geom["X"] + geom["WIDTH"]
+                      and geom["Y"] <= y < geom["Y"] + geom["HEIGHT"]):
+                  return False
+              subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"],
+                             capture_output=True, text=True, timeout=1, check=True)
+              print(f"XTest Record call pointer: PID={pid} xid={win} center={x},{y}", file=sys.stderr, flush=True)
+              return True
+
+
           def linux_ui_probe():
               import json
               import pyatspi
@@ -296,8 +319,8 @@ jobs:
               roots = [desk.getChildAtIndex(i) for i in range(desk.childCount)]
               stack = [node for node in roots if node is not None and
                        Atspi.Accessible.get_process_id(node) == int(pid)]
-              if operation == "call-window":
-                  # Fail closed: verify a visible, named call window under this exact process.
+              if operation in {"call-window", "pointer"}:
+                  windows = []
                   for app_root in stack:
                       for i in range(app_root.childCount):
                           window = app_root.getChildAtIndex(i)
@@ -305,10 +328,11 @@ jobs:
                               continue
                           title = window.name or ""
                           if window.getState().contains(pyatspi.STATE_SHOWING) and "callwith" in norm(title):
-                              print(json.dumps(title))
-                              return
-                  print(json.dumps(False))
-                  return
+                              windows.append(window)
+                  if operation == "call-window" or len(windows) != 1:
+                      print(json.dumps(windows[0].name if operation == "call-window" and windows else False))
+                      return
+                  stack = windows
               seen = []
               visited = 0
               while stack and visited < 5000:
@@ -334,6 +358,18 @@ jobs:
                           if operation == "match":
                               print(json.dumps(True))
                               return
+                          if operation == "pointer":
+                              if not state.contains(pyatspi.STATE_ENABLED) or node.getRole() not in {
+                                  pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_TOGGLE_BUTTON, pyatspi.ROLE_CHECK_BOX,
+                              }:
+                                  continue
+                              ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                              if ext.width <= 0 or ext.height <= 0:
+                                  continue
+                              if click_exact_record_pointer(pid, ext.x + ext.width // 2, ext.y + ext.height // 2):
+                                  print(json.dumps(True))
+                                  return
+                              continue
                           try:
                               acts = node.queryAction()
                               for i in range(acts.nActions):
@@ -367,6 +403,8 @@ jobs:
                   return [] if operation == "list" else False
               if result.returncode:
                   raise RuntimeError(f"Clean AT-SPI process exited {result.returncode}: {result.stderr[-3000:]}")
+              if operation == "pointer" and result.stderr:
+                  print(result.stderr.strip(), flush=True)
               return json.loads(result.stdout)
 
 
@@ -384,7 +422,8 @@ jobs:
               elif sys.platform == "linux":
                   if linux_ui(pid, "match", *names):
                       def click():
-                          if not linux_ui(pid, "click", *names):
+                          operation = "pointer" if "record call" in names else "click"
+                          if not linux_ui(pid, operation, *names):
                               raise RuntimeError(f"Matching Linux recorder control did not accept action: {names!r}")
                       return click
               else:
