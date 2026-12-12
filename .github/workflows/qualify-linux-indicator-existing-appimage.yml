@@ -551,8 +551,17 @@ jobs:
                       log.flush()
                       if "Auto answer is enabled, accepting incoming call" not in (args.results / "app.log").read_text(errors="replace"):
                           raise RuntimeError("The correct app auto-answer path did not appear in the log")
-                      title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
-                                          "AT-SPI visible call window for the exact AppImage PID", 15)
+                      title = linux_ui(app.pid, "call-window")
+                      if not title:
+                          # The app can answer before CallList publishes its GUI object.
+                          # Open the proved ongoing-call banner, never a generic Contacts action.
+                          banner_label = "Ongoing call: qualification"
+                          await_event(peer.iterate, lambda: linux_ui(app.pid, "match", banner_label),
+                                      "exact ongoing-call banner in Linphone", 7)
+                          if not linux_ui(app.pid, "click", banner_label):
+                              raise RuntimeError("The exact ongoing-call banner could not be activated")
+                          title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
+                                              "AT-SPI visible call window for the exact AppImage PID", 10)
                       print(f"Verified AT-SPI call window: PID={app.pid} title={title!r}", flush=True)
                       more = ("More options", "Call options", "More call options", "Plus d'options", "callMoreOptionsButton", "call_more_options_hint")
                       record = ("Record call", "Record the call", "Start recording", "Enregistrer l'appel",
