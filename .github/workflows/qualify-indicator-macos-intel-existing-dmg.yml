@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(uname -m)" = x86_64
-          python -m pip install pyobjc-framework-ApplicationServices
+          python -m pip install pyobjc-framework-ApplicationServices pyobjc-framework-Cocoa pyobjc-framework-Quartz
           cd package
           shasum -c SHA256SUMS
           dmg=$(find . -type f -name '*.dmg' -print -quit)
@@ -315,6 +315,31 @@ jobs:
                           raise RuntimeError("macOS runner has not granted Accessibility permission to the test process")
                       self.app = q.AXUIElementCreateApplication(self.pid)
           
+              def activate_exact_mac_app(self, app_bundle):
+                  from AppKit import NSRunningApplication, NSApplicationActivateAllWindows
+                  import Quartz
+                  native = NSRunningApplication.runningApplicationWithProcessIdentifier_(self.pid)
+                  if native is None:
+                      raise RuntimeError(f"No macOS GUI application registered for exact Linphone PID {self.pid}")
+                  bundle = native.bundleURL()
+                  if bundle is None or Path(bundle.path()).resolve() != app_bundle.resolve():
+                      raise RuntimeError(f"Unexpected GUI bundle for exact Linphone PID {self.pid}: {bundle!r}")
+                  if native.isHidden():
+                      native.unhide()
+                  activated = native.activateWithOptions_(NSApplicationActivateAllWindows)
+                  print(f"macOS exact app before Welcome: pid={self.pid}, policy={native.activationPolicy()}, "
+                        f"activated={activated}, active={native.isActive()}, hidden={native.isHidden()}", flush=True)
+
+                  def window_is_visible():
+                      windows = Quartz.CGWindowListCopyWindowInfo(
+                          Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+                          Quartz.kCGNullWindowID) or []
+                      return any(w.get("kCGWindowOwnerPID") == self.pid and w.get("kCGWindowLayer") == 0
+                                 and w.get("kCGWindowBounds", {}).get("Width", 0) > 0
+                                 and w.get("kCGWindowBounds", {}).get("Height", 0) > 0 for w in windows)
+
+                  return window_is_visible
+          
               def nodes(self):
                   if os.name == "nt":
                       for w in self.desktop.windows(process=self.pid, visible_only=True):
@@ -479,6 +504,9 @@ jobs:
           
                       await_event(peer.iterate, listener_ready, "the application's SIP socket", 45)
                       ui = DesktopUI(app)
+                      if sys.platform == "darwin":
+                          visible = ui.activate_exact_mac_app(args.package)
+                          await_event(peer.iterate, visible, "an onscreen window of the exact Linphone PID", 15)
                       matching, click = ui.matching, ui.click
                       skip = await_event(peer.iterate, lambda: matching("Skip", "Passer"), "fresh-profile Welcome Skip control", 45)
                       ui.evidence(args.results, "00-welcome")
