@@ -178,6 +178,14 @@ jobs:
           test -x "$exe"
           file "$exe" | grep -q x86_64
           test -d "$app/Contents/Frameworks/QtCore.framework"
+          # Match copy_outside_folders() in the official GenerateAppMacos.cmake.
+          # The direct mono-arch build leaves the SDK next to the app instead.
+          output="$(dirname "$app")"
+          test -f "$output/Frameworks/linphone.framework/Versions/A/linphone"
+          rsync -a --force "$output/Frameworks/" "$app/Contents/Frameworks/"
+          cmake -E copy_directory "$output/share/" "$app/Contents/Resources/share/"
+          rm -rf "$app/Contents/Frameworks/cmake" "$app/Contents/Frameworks/pkgconfig"
+          find "$app/Contents/Frameworks" -maxdepth 1 -name '*.a' -type f -delete
           otool -L "$exe" | tee evidence/macho-dependencies.txt
           mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
           ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
@@ -187,8 +195,20 @@ jobs:
           hdiutil verify "$dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
           trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
-          test -x "$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents/MacOS/linphone"
-          printf '%s\n' 'DMG verified and mounted; app executable and bundled Qt checked.' 'Intel (x86_64) only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
+          mounted="$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents"
+          test -x "$mounted/MacOS/linphone"
+          sdk="$mounted/Frameworks/linphone.framework/Versions/A/linphone"
+          test -f "$sdk"
+          xcrun lipo "$sdk" -verify_arch x86_64
+          otool -L "$mounted/MacOS/linphone" | awk '/^[[:space:]]+@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' > evidence/mounted-rpath-targets.txt
+          grep -Fxq 'linphone.framework/Versions/A/linphone' evidence/mounted-rpath-targets.txt
+          while IFS= read -r target; do
+            if ! test -f "$mounted/Frameworks/$target" && ! test -f "$mounted/lib/$target"; then
+              echo "Missing main executable dependency in mounted DMG: @rpath/$target" >&2
+              exit 1
+            fi
+          done < evidence/mounted-rpath-targets.txt
+          printf '%s\n' 'DMG verified and mounted; x86_64 SDK and direct application @rpath dependencies checked.' 'Intel (x86_64) only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
           (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
           cp evidence/build-provenance.txt evidence/camera-compatibility.txt evidence/camera-compatibility.diff dist/
 
@@ -599,8 +619,9 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
           trap 'hdiutil detach "$mount"' EXIT
           app="$mount/Linphone.app/Contents"
-          sdk="$(find "$app" \( -name 'liblinphone.*.dylib' -o -path '*/linphone.framework/*/linphone' \) -type f -print -quit)"
-          test -n "$sdk"
+          sdk="$app/Frameworks/linphone.framework/Versions/A/linphone"
+          test -f "$sdk"
+          xcrun lipo "$sdk" -verify_arch x86_64
           export DYLD_FRAMEWORK_PATH="$app/Frameworks"
           export DYLD_LIBRARY_PATH="$app/Frameworks:$app/Lib"
           failed=0
