@@ -407,6 +407,7 @@ jobs:
               # Leave the app to resolve all native libraries using its own LC_RPATH.
               # The framework search override is solely for the test peer in Python.
               env.pop("DYLD_FRAMEWORK_PATH", None)
+              env.pop("DYLD_LIBRARY_PATH", None)
               if os.name == "nt":
                   executable = root / "bin" / "linphone.exe"
                   sdk_path = next(p for p in (root / "bin" / "linphone.dll", root / "bin" / "liblinphone.dll") if p.is_file())
@@ -576,7 +577,10 @@ jobs:
           test -f "$app/Contents/Frameworks/$dep"
           xcrun lipo "$app/Contents/Frameworks/$dep" -verify_arch x86_64
           otool -L "$sdk" | tee evidence/sdk-dependencies.txt
-          DYLD_FRAMEWORK_PATH="$app/Contents/Frameworks" python qualify.py --package "$RUNNER_TEMP/indicator-intel-dmg/Linphone.app" --profile profile --documents profile/Documents --results evidence 2>&1 | tee evidence/run.log
+          xml="$app/Contents/Frameworks/libxml2.16.dylib"
+          test -f "$xml"
+          xcrun lipo "$xml" -verify_arch x86_64
+          DYLD_LIBRARY_PATH="$app/Contents/Frameworks" DYLD_FRAMEWORK_PATH="$app/Contents/Frameworks" python qualify.py --package "$RUNNER_TEMP/indicator-intel-dmg/Linphone.app" --profile profile --documents profile/Documents --results evidence 2>&1 | tee evidence/run.log
       - name: Detach mounted image
         if: always()
         shell: bash
