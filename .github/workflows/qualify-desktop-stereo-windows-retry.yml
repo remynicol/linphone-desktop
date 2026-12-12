@@ -138,7 +138,7 @@ jobs:
           recording_separate_channels={int(stereo)}
           
           [ui]
-          auto_answer=0
+          auto_answer=1
           automatically_record_calls={int(automatically_record)}
           """
           
@@ -367,25 +367,20 @@ jobs:
                           return re.search(rf":{port}(?:\s|$)", table, re.M)
                       await_event(peer.iterate, listener_ready, "application SIP socket")
                       call = peer.invite(port)
-                      # The hosted runner does not expose the incoming toast to UIA.
-                      # Answer via the packaged app's supported single-instance CLI, not the peer's SDK.
-                      await_event(peer.iterate, lambda: "ringing for 1 seconds" in
+                      # Use the app's built-in answer path, which prepares the MKV file.
+                      # The response popup itself is not covered; recording stays manual.
+                      await_event(peer.iterate, lambda: "Auto answer is enabled, accepting incoming call" in
                                   (args.results / "app.log").read_text(errors="replace"),
-                                  "incoming local SIP call ringing in main process", 12)
-                      result = subprocess.run([args.executable, "accept"], cwd=args.executable.parent, env=env,
-                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
-                      if result.returncode:
-                          raise RuntimeError(f"Linphone CLI returned {result.returncode}: {result.stdout!r}")
-                      await_event(peer.iterate, lambda: "Detecting cli command: `accept`" in
-                                  (args.results / "app.log").read_text(errors="replace"),
-                                  "primary app acknowledged the accept IPC command", 8)
-                      print("Local SIP accepted through packaged app CLI; incoming popup UI not tested", flush=True)
+                                  "application auto-answer with call parameters", 12)
                       await_event(peer.iterate, lambda: peer.state(call) == STREAMS_RUNNING, "incoming audio call")
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
-                      active_call = await_event(peer.iterate, lambda: controls(app.pid, ["Ongoing call: qualification"]),
-                                                "ongoing call banner", 12)
-                      active_call()
+                      from pywinauto import Desktop
+                      if not any(" - call with " in w.window_text().casefold() for w in
+                                 Desktop(backend="win32").windows(process=app.pid, visible_only=True)):
+                          active_call = await_event(peer.iterate, lambda: controls(app.pid, ["Ongoing call: qualification"]),
+                                                    "ongoing call banner", 12)
+                          active_call()
                       record = controls(app.pid, ["Record call", "Enregistrer l'appel"])
                       if not record:
                           more = await_event(peer.iterate, lambda: controls(app.pid, ["More options", "More options…",
