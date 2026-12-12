@@ -151,15 +151,48 @@ jobs:
           test -d "$app/Contents/Frameworks/QtCore.framework"
           otool -L "$exe" | tee evidence/macho-dependencies.txt
           mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
-          ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
+          staged="$RUNNER_TEMP/dmg-source/Linphone.app"
+          ditto "$app" "$staged"
+          # The pinned app's GenerateAppMacos.cmake copy_outside_folders uses
+          # this rsync when aggregating the mono-arch build. This CI DMG
+          # packages the mono-arch installation directly, so do the same.
+          sdk_frameworks="$(dirname "$app")/Frameworks"
+          sdk_rel="linphone.framework/Versions/A/linphone"
+          test -f "$sdk_frameworks/$sdk_rel"
+          rsync -a --force "$sdk_frameworks/" "$staged/Contents/Frameworks/"
+          sdk_share="$(dirname "$app")/share"
+          test -d "$sdk_share"
+          cmake -E copy_directory "$sdk_share/" "$staged/Contents/Resources/share/"
+          verify_bundle() {
+            local binary="$1/Contents/MacOS/linphone" dep
+            local frameworks="$1/Contents/Frameworks"
+            test -x "$binary" || return 1
+            test -f "$frameworks/$sdk_rel" || return 1
+            xcrun lipo "$binary" -verify_arch x86_64 || return 1
+            xcrun lipo "$frameworks/$sdk_rel" -verify_arch x86_64 || return 1
+            otool -l "$binary" | awk '
+              $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+              rpath && $1 == "path" && $2 ~ /^@executable_path\/\.\.\/Frameworks\/?$/ { found = 1 }
+              END { if (!found) exit 1 }
+            ' || return 1
+            otool -L "$binary" | awk '$1 ~ /^@rpath\// { print substr($1, 8) }' |
+              while IFS= read -r dep; do
+                if [[ ! -f "$frameworks/$dep" ]]; then
+                  printf 'Missing application dependency in bundle: %s\n' "$dep" >&2
+                  exit 1
+                fi
+                printf 'Bundled dependency: %s\n' "$dep"
+              done
+          }
+          verify_bundle "$staged" | tee evidence/macho-bundle-check.txt
           ln -s /Applications "$RUNNER_TEMP/dmg-source/Applications"
           dmg="$GITHUB_WORKSPACE/dist/Linphone-indicator-macos-x86_64.dmg"
           hdiutil create -quiet -volname 'Linphone recorder indicator' -srcfolder "$RUNNER_TEMP/dmg-source" -ov -format UDZO "$dmg"
           hdiutil verify "$dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
           trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
-          test -x "$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents/MacOS/linphone"
-          printf '%s\n' 'DMG verified and mounted; app executable and bundled Qt checked.' 'Intel x86_64 only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
+          verify_bundle "$RUNNER_TEMP/dmg-mounted/Linphone.app" | tee -a evidence/macho-bundle-check.txt
+          printf '%s\n' 'DMG verified and mounted; Intel app and SDK architecture, app rpath and bundled dependencies checked.' 'Intel x86_64 only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
           (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
           cp evidence/build-provenance.txt dist/
 
