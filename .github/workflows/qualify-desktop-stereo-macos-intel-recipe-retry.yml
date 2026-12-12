@@ -24,8 +24,11 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(uname -m)" = x86_64
-          grep -F '9c2b4f73f09d5b9a0703517d80c248770e988a4b' dist/build-provenance.txt
-          grep -F '8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1' dist/build-provenance.txt
+          cd dist/linphone-desktop-stereo-current-mac-X64
+          grep -Fx 'Desktop=9c2b4f73f09d5b9a0703517d80c248770e988a4b' build-provenance.txt
+          grep -Fx 'SDK=8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1' build-provenance.txt
+          grep -Fx '698cfbf0b4265c3891e91e296255d40cb66f3e6091a7015da70a1d6f5db8571c  Linphone-stereo-macos-x86_64.dmg' SHA256SUMS
+          shasum -c SHA256SUMS
       - name: Prepare audio verification tools
         timeout-minutes: 5
         run: |
@@ -426,7 +429,7 @@ jobs:
               finally:
                   faulthandler.cancel_dump_traceback_later()
           PY
-          dmg="$(find "$PWD/dist" -name '*.dmg' -print -quit)"
+          dmg="$PWD/dist/linphone-desktop-stereo-current-mac-X64/Linphone-stereo-macos-x86_64.dmg"
           test -s "$dmg"
           (cd "$(dirname "$dmg")"; shasum -c SHA256SUMS)
           mount="$RUNNER_TEMP/stereo-intel-dmg"
