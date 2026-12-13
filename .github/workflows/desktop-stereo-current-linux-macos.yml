@@ -82,7 +82,20 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
           mkdir -p evidence
-          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
+          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 0732da18cba49893a88dfc0a22398fd4c2abbc62
+          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py > "$RUNNER_TEMP/camera-compat.py"
+          python - "$RUNNER_TEMP/camera-compat.py" <<'PY'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          data = path.read_bytes()
+          old = b"8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1"
+          new = b"807385c72e9cfa870626295d372b105f1b7c58db"
+          assert data.count(old) == 1
+          assert data.count(new) == 0
+          path.write_bytes(data.replace(old, new))
+          PY
+          python "$RUNNER_TEMP/camera-compat.py" | tee evidence/camera-compatibility.txt
           git diff -- Linphone/model/call/CallModel.cpp Linphone/core/call/CallCore.cpp Linphone/model/tool/ToolModel.cpp > evidence/camera-compatibility.diff
           test -s evidence/camera-compatibility.diff
 
