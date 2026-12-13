@@ -1,7 +1,7 @@
 name: Desktop stereo Linux SIP acceptance with camera compatibility
 on:
   push:
-    branches: [ci/stereo-desktop-linux-call-compatibility]
+    branches: [ci/review-stereo-desktop-current-linux-acceptance]
 permissions:
   actions: read
   contents: read
@@ -19,7 +19,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 74); do
             remaining=0
-            for run in 48834408837; do
+            for run in 49113354747; do
               status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
               echo "Package run $run: $status"
               if [ "$status" != completed ]; then
@@ -44,7 +44,7 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-22.04
-            run: 48834408837
+            run: 49113354747
             artifact: linphone-desktop-stereo-current-linux-X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
@@ -595,7 +595,7 @@ jobs:
           image="$(find "$PWD/pkg" -name '*.AppImage' -print -quit)"
           test -s "$image"
           grep -F 'app=9c2b4f73f09d5b9a0703517d80c248770e988a4b' "$(dirname "$image")/camera-compatibility.txt"
-          grep -F 'sdk=8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1' "$(dirname "$image")/camera-compatibility.txt"
+          grep -F 'sdk=807385c72e9cfa870626295d372b105f1b7c58db' "$(dirname "$image")/camera-compatibility.txt"
           (cd "$(dirname "$image")"; sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP"
           chmod +x "$image"
