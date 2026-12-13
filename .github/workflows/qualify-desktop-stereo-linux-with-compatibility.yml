@@ -9,7 +9,7 @@ permissions:
 jobs:
   packages:
     runs-on: ubuntu-latest
-    timeout-minutes: 115
+    timeout-minutes: 190
     steps:
       - name: Wait for exact package workflows without rebuilding
         shell: bash
@@ -17,9 +17,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for i in $(seq 1 74); do
+          for i in $(seq 1 123); do
             remaining=0
-            for run in 49119277286; do
+            for run in 49170461067; do
+              actual_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)"
+              test "$actual_sha" = "86a9d96d42244292b7e435382a202cd4e5130096"
               status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
               echo "Package run $run: $status"
               if [ "$status" != completed ]; then
@@ -39,12 +41,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [stereo]
+        mode: [mono, stereo]
         platform: [linux]
         include:
           - platform: linux
             os: ubuntu-22.04
-            run: 49119277286
+            run: 49170461067
             artifact: linphone-desktop-stereo-current-linux-X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
@@ -614,7 +616,7 @@ jobs:
           image="$(find "$PWD/pkg" -name '*.AppImage' -print -quit)"
           test -s "$image"
           grep -F 'app=9c2b4f73f09d5b9a0703517d80c248770e988a4b' "$(dirname "$image")/camera-compatibility.txt"
-          grep -F 'sdk=807385c72e9cfa870626295d372b105f1b7c58db' "$(dirname "$image")/camera-compatibility.txt"
+          grep -F 'sdk=c80c308a61b435796db6fc79c0760dbdaea219da' "$(dirname "$image")/camera-compatibility.txt"
           (cd "$(dirname "$image")"; sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP"
           chmod +x "$image"
