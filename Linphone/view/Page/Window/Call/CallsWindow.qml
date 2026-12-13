@@ -2072,7 +2072,6 @@ AbstractWindow {
                             }
                             IconLabelButton {
                                 Layout.fillWidth: true
-                                checkable: true
                                 style: ButtonStyle.noBackground
                                 icon.width: Utils.getSizeWithScreenRatio(32)
                                 icon.height: Utils.getSizeWithScreenRatio(32)
@@ -2082,8 +2081,6 @@ AbstractWindow {
                                 enabled: mainWindow.call
                                          && mainWindow.call.core.recordable
                                 icon.source: AppIcons.recordFill
-                                checked: mainWindow.call
-                                         && mainWindow.call.core.recording
                                 hoveredImageColor: contentImageColor
                                 contentImageColor: mainWindow.call
                                                    && mainWindow.call.core.recording ? DefaultStyle.danger_500_main : DefaultStyle.main2_500_main
@@ -2095,13 +2092,9 @@ AbstractWindow {
                                 textColor: mainWindow.call
                                            && mainWindow.call.core.recording ? DefaultStyle.danger_500_main : DefaultStyle.main2_500_main
                                 hoveredTextColor: textColor
-                                onToggled: {
-                                    if (mainWindow.call)
-                                        if (mainWindow.call.core.recording)
-                                            mainWindow.call.core.lStopRecording(
-                                                        )
-                                        else
-                                            mainWindow.call.core.lStartRecording()
+                                onClicked: {
+                                    if (mainWindow.call && mainWindow.call.core)
+                                        mainWindow.call.core.lToggleRecording()
                                 }
                                 KeyNavigation.up: visibleChildren.length != 0 ? moreOptionsButton.getPreviousItem(2) : null
                                 KeyNavigation.down: visibleChildren.length != 0 ? moreOptionsButton.getNextItem(2) : null
