@@ -1,4 +1,4 @@
-name: Desktop PR 10 Linux and macOS test builds
+name: Desktop PR 10 macOS test builds
 on:
   push:
     branches: [ci/desktop-master-pr10-distributables]
@@ -18,14 +18,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            label: Linux x86_64
-            host: linux
-            arch: linux_gcc_64
+          - os: macos-26-intel
+            label: macOS Intel x86_64
+            host: mac
+            arch: clang_64
+            machine: x86_64
           - os: macos-15
             label: macOS Apple Silicon
             host: mac
             arch: clang_64
+            machine: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -48,20 +50,6 @@ jobs:
           git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
           git -C external/linphone-sdk submodule update --init --recursive --jobs 4
 
-      - name: Install Linux build and packaging dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential ccache ninja-build pkg-config doxygen graphviz nasm yasm intltool gettext meson wget file patchelf squashfs-tools libfuse2 libssl-dev libglew-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb-cursor-dev libxcb-util-dev libxcb-keysyms1-dev libxcb-image0-dev libxcb-render-util0-dev libxcb-icccm4-dev libxcb-xinerama0-dev libasound2-dev libpulse-dev libv4l-dev libudev-dev libdbus-1-dev libfontconfig1-dev libfreetype-dev libgtk-3-dev libsecret-1-dev uuid-dev xvfb xauth
-
-      - name: Install macOS build dependencies
-        if: runner.os == 'macOS'
-        run: |
-          test "$(uname -m)" = arm64
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install ccache ninja pkg-config doxygen graphviz nasm yasm gettext meson
-          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
-
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.10.1'
@@ -76,7 +64,58 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python build dependencies
-        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja meson
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
+
+      - name: Install bounded macOS Intel prerequisites
+        if: matrix.machine == 'x86_64'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = x86_64
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
+          command -v pkg-config || brew install pkgconf
+          command -v nasm || brew install nasm
+          command -v yasm || brew install yasm
+          brew list --versions gettext >/dev/null 2>&1 || brew install gettext
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          dir="$RUNNER_TEMP/qual-doxygen"
+          archive="$dir/doxygen-1.18.0-mac-intel.zip"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0-mac-intel.zip -o "$archive"
+          printf '%s  %s\n' 8045d72f6f900fd430042339c1493d6eefcc85a7f990361fb57685682f16a2f9 "$archive" | shasum -a 256 -c -
+          ditto -x -k "$archive" "$dir/extracted"
+          doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
+          test -x "$doxygen_bin"
+          xcrun lipo "$doxygen_bin" -verify_arch x86_64
+          doxygen_version="$("$doxygen_bin" --version)"
+          printf 'Doxygen version: %s\n' "$doxygen_version"
+          test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
+          dirname "$doxygen_bin" >> "$GITHUB_PATH"
+
+
+      - name: Install bounded Apple Silicon prerequisites
+        if: matrix.machine == 'arm64'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          for tool in pkg-config doxygen nasm yasm; do
+            if ! command -v "$tool" >/dev/null; then
+              formula="$tool"
+              if [ "$formula" = pkg-config ]; then formula=pkgconf; fi
+              brew install "$formula"
+            fi
+          done
+          brew list --versions gettext >/dev/null 2>&1 || brew install gettext
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
 
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
@@ -94,12 +133,14 @@ jobs:
           mkdir -p evidence
           printf 'Desktop=%s\nSDK=%s\nRunner=%s\nArchitecture=%s\nQt=6.10.1\n' "$(git rev-parse HEAD)" "$(git -C external/linphone-sdk rev-parse HEAD)" "$RUNNER_OS" "$(uname -m)" > evidence/build-provenance.txt
           export PATH="$QT_ROOT_DIR/bin:$PATH"
-          platform=(-DENABLE_APP_PACKAGING=ON)
-          if [ "$RUNNER_OS" = macOS ]; then
-            platform=(-DENABLE_APP_PACKAGING=OFF -DMONO_ARCH=arm64 -DLINPHONEAPP_BUILD_TYPE=Normal -DLINPHONEAPP_MACOS_ARCHS=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.3)
+          arch="${{ matrix.machine }}"
+          xcrun lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch "$arch"
+          configure_args=(-DCMAKE_BUILD_TYPE=Release)
+          if command -v ccache >/dev/null; then
+            configure_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
           fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          platform=(-DENABLE_APP_PACKAGING=OFF "-DMONO_ARCH=$arch" -DLINPHONEAPP_BUILD_TYPE=Normal "-DLINPHONEAPP_MACOS_ARCHS=$arch" "-DCMAKE_OSX_ARCHITECTURES=$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          cmake -S . -B build -G Ninja "${configure_args[@]}" \
             "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
             "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
             -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
@@ -107,29 +148,6 @@ jobs:
             -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF \
             -DENABLE_UPDATE_CHECK=OFF -DENABLE_V4L=OFF "${platform[@]}" 2>&1 | tee evidence/configure.log
           cmake --build build --parallel 4 2>&1 | tee evidence/build.log
-
-      - name: Create and inspect Linux AppImage
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          export PATH="$QT_ROOT_DIR/bin:$PATH"
-          cmake --install build 2>&1 | tee evidence/install.log
-          image="$(find build/OUTPUT/Packages -name '*.AppImage' -type f -print -quit)"
-          test -n "$image" && test -s "$image"
-          mkdir -p dist
-          cp "$image" dist/Linphone-PR10-linux-x86_64.AppImage
-          chmod +x dist/Linphone-PR10-linux-x86_64.AppImage
-          (
-            cd "$RUNNER_TEMP"
-            "$GITHUB_WORKSPACE/dist/Linphone-PR10-linux-x86_64.AppImage" --appimage-extract >/dev/null
-            test -x squashfs-root/AppRun
-            file squashfs-root/usr/bin/linphone | grep -q 'x86-64'
-            test -n "$(find squashfs-root -name 'libQt6Core.so*' -print -quit)"
-          )
-          echo 'AppImage extracted successfully; executable architecture and bundled Qt checked.' >> evidence/build-provenance.txt
-          (cd dist && sha256sum *.AppImage > SHA256SUMS)
-          cp evidence/build-provenance.txt dist/
 
       - name: Create and inspect macOS DMG
         if: runner.os == 'macOS'
@@ -142,21 +160,43 @@ jobs:
           test -n "$app"
           exe="$app/Contents/MacOS/linphone"
           test -x "$exe"
-          file "$exe" | grep -q arm64
+          arch="${{ matrix.machine }}"
+          xcrun lipo "$exe" -verify_arch "$arch"
           test -d "$app/Contents/Frameworks/QtCore.framework"
+          # Match copy_outside_folders() in the official GenerateAppMacos.cmake.
+          # The direct mono-arch build leaves the SDK next to the app instead.
+          output="$(dirname "$app")"
+          test -f "$output/Frameworks/linphone.framework/Versions/A/linphone"
+          rsync -a --force "$output/Frameworks/" "$app/Contents/Frameworks/"
+          cmake -E copy_directory "$output/share/" "$app/Contents/Resources/share/"
+          rm -rf "$app/Contents/Frameworks/cmake" "$app/Contents/Frameworks/pkgconfig"
+          find "$app/Contents/Frameworks" -maxdepth 1 -name '*.a' -type f -delete
           otool -L "$exe" | tee evidence/macho-dependencies.txt
           mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
           ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
           ln -s /Applications "$RUNNER_TEMP/dmg-source/Applications"
-          dmg="$GITHUB_WORKSPACE/dist/Linphone-PR10-macos-arm64.dmg"
+          dmg="$GITHUB_WORKSPACE/dist/Linphone-PR10-macos-$arch.dmg"
           hdiutil create -quiet -volname 'Linphone PR 10' -srcfolder "$RUNNER_TEMP/dmg-source" -ov -format UDZO "$dmg"
           hdiutil verify "$dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
           trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
-          test -x "$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents/MacOS/linphone"
-          printf '%s\n' 'DMG verified and mounted; app executable and bundled Qt checked.' 'Apple Silicon only. No Developer ID signature or notarization; testing build.' >> evidence/build-provenance.txt
+          mounted="$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents"
+          test -x "$mounted/MacOS/linphone"
+          sdk="$mounted/Frameworks/linphone.framework/Versions/A/linphone"
+          test -f "$sdk"
+          xcrun lipo "$sdk" -verify_arch "$arch"
+          otool -L "$mounted/MacOS/linphone" | awk '/^[[:space:]]+@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' > evidence/mounted-rpath-targets.txt
+          grep -Fxq 'linphone.framework/Versions/A/linphone' evidence/mounted-rpath-targets.txt
+          while IFS= read -r target; do
+            if ! test -f "$mounted/Frameworks/$target" && ! test -f "$mounted/lib/$target"; then
+              echo "Missing main executable dependency in mounted DMG: @rpath/$target" >&2
+              exit 1
+            fi
+          done < evidence/mounted-rpath-targets.txt
+          printf '%s\n' "DMG verified and mounted; $arch SDK and direct application @rpath dependencies checked." "No Developer ID signature or notarization; testing build." >> evidence/build-provenance.txt
           (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
           cp evidence/build-provenance.txt dist/
+
 
       - name: Save compiler cache
         if: always() && steps.native-cache.outcome == 'success'
