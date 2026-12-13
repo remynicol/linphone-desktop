@@ -19,7 +19,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 74); do
             remaining=0
-            for run in 49113354747; do
+            for run in 49119277286; do
               status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
               echo "Package run $run: $status"
               if [ "$status" != completed ]; then
@@ -44,7 +44,7 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-22.04
-            run: 49113354747
+            run: 49119277286
             artifact: linphone-desktop-stereo-current-linux-X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
