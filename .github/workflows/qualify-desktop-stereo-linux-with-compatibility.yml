@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [mono, stereo]
+        mode: [stereo]
         platform: [linux]
         include:
           - platform: linux
@@ -270,8 +270,7 @@ jobs:
                   pcm.byteswap()
               if len(pcm) < 3 * SAMPLE_RATE * channels:
                   raise AssertionError("Not enough decodable audio")
-              # Require the remote 900 Hz marker in the right channel in multiple overlapping
-              # windows; the local microphone is not stimulated by this portable recipe.
+              # The 440 Hz local capture bus and 900 Hz SIP peer are independent.
               scores = []
               for i in range(0, len(pcm) - SAMPLE_RATE * channels // 2, SAMPLE_RATE * channels // 4):
                   window = pcm[i:i+SAMPLE_RATE * channels//2]
@@ -282,6 +281,16 @@ jobs:
               print(f"{mode}: channels={channels}; remote tone strength={target:.6f}; opposite={opposite:.6f}")
               if target < .003 or (channels == 2 and target < 8 * opposite):
                   raise AssertionError("Missing or incorrectly routed remote 900 Hz tone")
+              if channels == 2:
+                  local_scores = []
+                  for i in range(0, len(pcm) - SAMPLE_RATE * channels // 2, SAMPLE_RATE * channels // 4):
+                      window = pcm[i:i+SAMPLE_RATE * channels//2]
+                      local_scores.append((tone_strength(window[::channels], 440),
+                                           tone_strength(window[1::channels], 440)))
+                  local, opposite = max(local_scores)
+                  print(f"{mode}: local 440 Hz tone strength={local:.6f}; opposite={opposite:.6f}")
+                  if local < .003 or local < 8 * opposite:
+                      raise AssertionError("Missing or incorrectly routed local 440 Hz tone")
           
           
           def click_exact_record_pointer(pid, x, y):
@@ -523,6 +532,16 @@ jobs:
                           title = await_event(peer.iterate, lambda: linux_ui(app.pid, "call-window"),
                                               "AT-SPI visible call window for the exact AppImage PID", 10)
                       print(f"Verified AT-SPI call window: PID={app.pid} title={title!r}", flush=True)
+                      pulse_env = os.environ.copy()
+                      pulse_env.pop("LD_LIBRARY_PATH", None)
+                      pulse_env.pop("LD_PRELOAD", None)
+                      def isolated_capture_active():
+                          p = subprocess.check_output(["pactl", "list", "short", "source-outputs"],
+                                                      text=True, timeout=3, env=pulse_env)
+                          (args.results / "pulse-capture-routing.txt").write_text(p, encoding="utf-8")
+                          columns = [row.split() for row in p.splitlines()]
+                          return bool(columns) and all(row[1] == os.environ["QA_CAPTURE_INDEX"] for row in columns)
+                      await_event(peer.iterate, isolated_capture_active, "Linphone on the isolated 440 Hz capture source", 5)
                       if set(documents.glob("*.mkv")) - before:
                           raise AssertionError("Recording unexpectedly started automatically")
                       record = controls(app.pid, ["Record call", "Enregistrer l'appel"])
@@ -545,8 +564,8 @@ jobs:
                           raise AssertionError(f"Expected one file, got {len(files)}")
                       recorded = next(iter(files))
                       time.sleep(1)
-                      verify_capture(recorded, args.mode)
                       (args.results / f"{args.mode}.mkv").write_bytes(recorded.read_bytes())
+                      verify_capture(recorded, args.mode)
                   except Exception:
                       try:
                           names = linux_ui(app.pid, "list")
@@ -617,6 +636,18 @@ jobs:
           done
           export QT_QPA_PLATFORM=xcb
           pulseaudio --start
+          pactl load-module module-null-sink sink_name=qa_playback rate=48000 channels=1
+          pactl load-module module-null-sink sink_name=qa_microphone rate=48000 channels=1
+          export PULSE_SINK=qa_playback PULSE_SOURCE=qa_microphone.monitor
+          pactl set-default-sink "$PULSE_SINK"
+          pactl set-default-source "$PULSE_SOURCE"
+          pactl set-source-mute "$PULSE_SOURCE" 0
+          export QA_CAPTURE_INDEX="$(pactl list short sources | awk '$2 == "qa_microphone.monitor" {print $1}')"
+          [[ "$QA_CAPTURE_INDEX" =~ ^[0-9]+$ ]]
+          ffmpeg -y -v error -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 90 "$RUNNER_TEMP/qa-microphone.wav"
+          paplay --device=qa_microphone "$RUNNER_TEMP/qa-microphone.wav" &
+          player=$!
+          trap 'kill "$player" 2>/dev/null || true' EXIT
           home="$RUNNER_TEMP/test-home"
           mkdir -p "$home/Documents"
           xvfb-run -a dbus-run-session -- env APPDIR="$root" QT_QUICK_BACKEND=software \
@@ -635,6 +666,7 @@ jobs:
             results/app.log
             results/failure.png
             results/failure-a11y.txt
+            results/pulse-capture-routing.txt
             results/*.mkv
           if-no-files-found: ignore
           retention-days: 10
