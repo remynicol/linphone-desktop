@@ -1,7 +1,7 @@
 name: Desktop current stereo Windows build
 on:
   push:
-    branches: [ci/stereo-desktop-current-windows]
+    branches: [ci/review-stereo-desktop-current-windows]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 180
     env:
-      SDK_SHA: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+      SDK_SHA: 807385c72e9cfa870626295d372b105f1b7c58db
       APP_SHA: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       SCCACHE_CACHE_SIZE: 3G
