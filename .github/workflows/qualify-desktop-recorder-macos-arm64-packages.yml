@@ -1,0 +1,211 @@
+name: Desktop recorder features on macOS Apple Silicon
+on:
+  push:
+    branches: [ci/desktop-recorder-apple-silicon-packages]
+permissions:
+  contents: read
+
+env:
+  CCACHE_MAXSIZE: 2G
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - os: macos-15
+            label: macOS Apple Silicon stereo
+            host: mac
+            arch: clang_64
+            machine: arm64
+            feature: stereo
+            app: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
+            sdk: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+          - os: macos-15
+            label: macOS Apple Silicon indicator and controls
+            host: mac
+            arch: clang_64
+            machine: arm64
+            feature: indicator
+            app: a3df1b48494d98499f4feeb67c9b8130242a7c78
+            sdk: 263c36519097710c8cd60526c87787bbe372ba8d
+    env:
+      APP_SHA: ${{ matrix.app }}
+      SDK_SHA: ${{ matrix.sdk }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch and verify exact official sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test "$(git rev-parse HEAD:external/linphone-sdk)" = dde596165b4d1b914d1ca6e1a453a73b82332e25
+          git config submodule.linphone-sdk.url https://github.com/remynicol/linphone-sdk.git
+          git submodule update --init external/linphone-sdk
+          git -C external/linphone-sdk fetch origin "$SDK_SHA"
+          git -C external/linphone-sdk checkout --detach "$SDK_SHA"
+          test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
+          git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.arch }}
+          modules: 'qtnetworkauth qtshadertools'
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python build dependencies
+        run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
+
+      - name: Install bounded Apple Silicon prerequisites
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          for tool in pkg-config doxygen nasm yasm; do
+            if ! command -v "$tool" >/dev/null; then
+              formula="$tool"
+              if [ "$formula" = pkg-config ]; then formula=pkgconf; fi
+              brew install "$formula"
+            fi
+          done
+          brew list --versions gettext >/dev/null 2>&1 || brew install gettext
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
+
+      - name: Apply exact CI-only camera compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
+          mkdir -p evidence
+          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
+          git diff -- Linphone/model/call/CallModel.cpp Linphone/model/tool/ToolModel.cpp Linphone/core/call/CallCore.cpp > evidence/camera-compatibility.diff
+          test -s evidence/camera-compatibility.diff
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: desktop-recorder-arm64-${{ matrix.os }}-qt6101-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: desktop-recorder-arm64-${{ matrix.os }}-qt6101-ccache-v1-
+
+      - name: Configure and compile exact candidate
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export CCACHE_DIR="$RUNNER_TEMP/linphone-ccache"
+          mkdir -p evidence
+          printf 'Desktop=%s\nSDK=%s\nRunner=%s\nArchitecture=%s\nQt=6.10.1\n' "$(git rev-parse HEAD)" "$(git -C external/linphone-sdk rev-parse HEAD)" "$RUNNER_OS" "$(uname -m)" > evidence/build-provenance.txt
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          arch="${{ matrix.machine }}"
+          xcrun lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch "$arch"
+          configure_args=(-DCMAKE_BUILD_TYPE=Release)
+          if command -v ccache >/dev/null; then
+            configure_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          fi
+          platform=(-DENABLE_APP_PACKAGING=OFF "-DMONO_ARCH=$arch" -DLINPHONEAPP_BUILD_TYPE=Normal "-DLINPHONEAPP_MACOS_ARCHS=$arch" "-DCMAKE_OSX_ARCHITECTURES=$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          cmake -S . -B build -G Ninja "${configure_args[@]}" \
+            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR" "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
+            "-DPython3_EXECUTABLE=$(command -v python)" "-DPython3_ROOT_DIR=$pythonLocation" \
+            -DENABLE_CRASH_HANDLER=OFF -DENABLE_NON_FREE_CODECS=OFF -DENABLE_NON_FREE_FEATURES=OFF \
+            -DENABLE_OPENH264=OFF -DENABLE_AV1=OFF -DENABLE_AMRNB=OFF -DENABLE_AMRWB=OFF \
+            -DENABLE_PQCRYPTO=OFF -DENABLE_MKV=ON -DENABLE_BUGSPLAT_SYMBOLS_UPLOAD=OFF \
+            -DENABLE_UPDATE_CHECK=OFF -DENABLE_V4L=OFF "${platform[@]}" 2>&1 | tee evidence/configure.log
+          cmake --build build --parallel 4 2>&1 | tee evidence/build.log
+
+      - name: Create and inspect macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$QT_ROOT_DIR/bin:$PATH"
+          cmake --install build 2>&1 | tee evidence/install.log
+          app="$(find build/OUTPUT -type d -name 'Linphone.app' -print -quit)"
+          test -n "$app"
+          exe="$app/Contents/MacOS/linphone"
+          test -x "$exe"
+          arch="${{ matrix.machine }}"
+          xcrun lipo "$exe" -verify_arch "$arch"
+          test -d "$app/Contents/Frameworks/QtCore.framework"
+          # Match copy_outside_folders() in the official GenerateAppMacos.cmake.
+          # The direct mono-arch build leaves the SDK next to the app instead.
+          output="$(dirname "$app")"
+          test -f "$output/Frameworks/linphone.framework/Versions/A/linphone"
+          rsync -a --force "$output/Frameworks/" "$app/Contents/Frameworks/"
+          cmake -E copy_directory "$output/share/" "$app/Contents/Resources/share/"
+          rm -rf "$app/Contents/Frameworks/cmake" "$app/Contents/Frameworks/pkgconfig"
+          find "$app/Contents/Frameworks" -maxdepth 1 -name '*.a' -type f -delete
+          otool -L "$exe" | tee evidence/macho-dependencies.txt
+          mkdir -p dist "$RUNNER_TEMP/dmg-source" "$RUNNER_TEMP/dmg-mounted"
+          ditto "$app" "$RUNNER_TEMP/dmg-source/Linphone.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-source/Applications"
+          dmg="$GITHUB_WORKSPACE/dist/Linphone-${{ matrix.feature }}-macos-$arch.dmg"
+          hdiutil create -quiet -volname 'Linphone ${{ matrix.feature }} test' -srcfolder "$RUNNER_TEMP/dmg-source" -ov -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-mounted" "$dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg-mounted"' EXIT
+          mounted="$RUNNER_TEMP/dmg-mounted/Linphone.app/Contents"
+          test -x "$mounted/MacOS/linphone"
+          sdk="$mounted/Frameworks/linphone.framework/Versions/A/linphone"
+          test -f "$sdk"
+          xcrun lipo "$sdk" -verify_arch "$arch"
+          otool -L "$mounted/MacOS/linphone" | awk '/^[[:space:]]+@rpath\// { sub(/^@rpath\//, "", $1); print $1 }' > evidence/mounted-rpath-targets.txt
+          grep -Fxq 'linphone.framework/Versions/A/linphone' evidence/mounted-rpath-targets.txt
+          while IFS= read -r target; do
+            if ! test -f "$mounted/Frameworks/$target" && ! test -f "$mounted/lib/$target"; then
+              echo "Missing main executable dependency in mounted DMG: @rpath/$target" >&2
+              exit 1
+            fi
+          done < evidence/mounted-rpath-targets.txt
+          printf '%s\n' "DMG verified and mounted; $arch SDK and direct application @rpath dependencies checked." "No Developer ID signature or notarization; testing build." >> evidence/build-provenance.txt
+          (cd dist && shasum -a 256 *.dmg > SHA256SUMS)
+          cp evidence/build-provenance.txt evidence/camera-compatibility.txt evidence/camera-compatibility.diff dist/
+
+
+      - name: Save compiler cache
+        if: always() && steps.native-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Upload downloadable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-${{ matrix.feature }}-${{ matrix.host }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linphone-desktop-${{ matrix.feature }}-${{ matrix.host }}-evidence
+          path: evidence/
+          if-no-files-found: ignore
+          retention-days: 14
