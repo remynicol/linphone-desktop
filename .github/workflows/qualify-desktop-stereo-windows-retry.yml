@@ -1,13 +1,41 @@
 name: Desktop stereo Windows SIP acceptance (exact package)
 on:
   push:
-    branches: [ci/stereo-desktop-current-windows-call-retry]
+    branches: [ci/review-stereo-desktop-current-windows-acceptance]
 permissions:
   actions: read
   contents: read
 
 jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    steps:
+      - name: Wait for exact package workflows without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 74); do
+            remaining=0
+            for run in 49113356556; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
+              echo "Package run $run: $status"
+              if [ "$status" != completed ]; then
+                remaining=1
+              else
+                conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion)"
+                test "$conclusion" = success || { echo "Exact package run $run concluded: $conclusion"; exit 1; }
+              fi
+            done
+            if [ "$remaining" = 0 ]; then exit 0; fi
+            sleep 90
+          done
+          echo "Exact packages did not finish in time"; exit 1
+
   acceptance:
+    needs: packages
     strategy:
       fail-fast: false
       matrix:
@@ -16,7 +44,7 @@ jobs:
         include:
           - platform: win
             os: windows-2022
-            run: 48802633731
+            run: 49113356556
             artifact: linphone-windows-stereo-current-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
