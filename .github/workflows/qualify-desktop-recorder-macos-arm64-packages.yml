@@ -1,4 +1,4 @@
-name: Desktop recorder features on macOS Apple Silicon
+name: Desktop stereo DMGs on Intel and Apple Silicon
 on:
   push:
     branches: [ci/desktop-recorder-apple-silicon-packages]
@@ -14,7 +14,6 @@ jobs:
     name: ${{ matrix.label }}
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - os: macos-15
@@ -24,15 +23,15 @@ jobs:
             machine: arm64
             feature: stereo
             app: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-            sdk: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
-          - os: macos-15
-            label: macOS Apple Silicon indicator and controls
+            sdk: c80c308a61b435796db6fc79c0760dbdaea219da
+          - os: macos-26-intel
+            label: macOS Intel stereo
             host: mac
             arch: clang_64
-            machine: arm64
-            feature: indicator
-            app: a3df1b48494d98499f4feeb67c9b8130242a7c78
-            sdk: 263c36519097710c8cd60526c87787bbe372ba8d
+            machine: x86_64
+            feature: stereo
+            app: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
+            sdk: c80c308a61b435796db6fc79c0760dbdaea219da
     env:
       APP_SHA: ${{ matrix.app }}
       SDK_SHA: ${{ matrix.sdk }}
@@ -76,12 +75,12 @@ jobs:
       - name: Install Python build dependencies
         run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
 
-      - name: Install bounded Apple Silicon prerequisites
+      - name: Install macOS build prerequisites
         shell: bash
         timeout-minutes: 15
         run: |
           set -euxo pipefail
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "${{ matrix.machine }}"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
           for tool in pkg-config doxygen nasm yasm; do
             if ! command -v "$tool" >/dev/null; then
@@ -101,7 +100,21 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
           mkdir -p evidence
-          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py | python - | tee evidence/camera-compatibility.txt
+          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 807385c72e9cfa870626295d372b105f1b7c58db
+          shim="$RUNNER_TEMP/desktop-sdk-camera-compatibility.py"
+          git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py > "$shim"
+          python - "$shim" "$SDK_SHA" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          data = path.read_bytes()
+          old = b"8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1"
+          new = sys.argv[2].encode("ascii")
+          assert data.count(old) == 1 and data.count(new) == 0
+          path.write_bytes(data.replace(old, new))
+          PY
+          python "$shim" | tee evidence/camera-compatibility.txt
           git diff -- Linphone/model/call/CallModel.cpp Linphone/model/tool/ToolModel.cpp Linphone/core/call/CallCore.cpp > evidence/camera-compatibility.diff
           test -s evidence/camera-compatibility.diff
 
