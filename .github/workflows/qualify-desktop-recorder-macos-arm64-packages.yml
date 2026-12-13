@@ -1,4 +1,4 @@
-name: Desktop stereo DMGs on Intel and Apple Silicon
+name: Desktop stereo DMG on Intel
 on:
   push:
     branches: [ci/desktop-recorder-apple-silicon-packages]
@@ -16,14 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            label: macOS Apple Silicon stereo
-            host: mac
-            arch: clang_64
-            machine: arm64
-            feature: stereo
-            app: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-            sdk: c80c308a61b435796db6fc79c0760dbdaea219da
           - os: macos-26-intel
             label: macOS Intel stereo
             host: mac
@@ -75,14 +67,14 @@ jobs:
       - name: Install Python build dependencies
         run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
 
-      - name: Install macOS build prerequisites
+      - name: Install Intel macOS build prerequisites
         shell: bash
         timeout-minutes: 15
         run: |
           set -euxo pipefail
           test "$(uname -m)" = "${{ matrix.machine }}"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          for tool in pkg-config doxygen nasm yasm; do
+          for tool in pkg-config nasm yasm; do
             if ! command -v "$tool" >/dev/null; then
               formula="$tool"
               if [ "$formula" = pkg-config ]; then formula=pkgconf; fi
@@ -93,6 +85,20 @@ jobs:
           echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
           printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
+          dir="$RUNNER_TEMP/qual-doxygen"
+          archive="$dir/doxygen-1.18.0-mac-intel.zip"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0-mac-intel.zip -o "$archive"
+          printf '%s  %s\n' 8045d72f6f900fd430042339c1493d6eefcc85a7f990361fb57685682f16a2f9 "$archive" | shasum -a 256 -c -
+          ditto -x -k "$archive" "$dir/extracted"
+          doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
+          test -x "$doxygen_bin"
+          xcrun lipo "$doxygen_bin" -verify_arch x86_64
+          doxygen_version="$("$doxygen_bin" --version)"
+          printf 'Doxygen version: %s\n' "$doxygen_version"
+          test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
+          dirname "$doxygen_bin" >> "$GITHUB_PATH"
 
       - name: Apply exact CI-only camera compatibility
         shell: bash
