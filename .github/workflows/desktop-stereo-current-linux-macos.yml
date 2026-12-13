@@ -1,13 +1,13 @@
 name: Desktop current stereo Linux test build with SDK camera compatibility
 on:
   push:
-    branches: [ci/stereo-desktop-current-packages]
+    branches: [ci/review-stereo-desktop-current-packages]
 permissions:
   contents: read
 
 env:
   APP_SHA: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-  SDK_SHA: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+  SDK_SHA: 807385c72e9cfa870626295d372b105f1b7c58db
   CCACHE_MAXSIZE: 2G
   CMAKE_BUILD_PARALLEL_LEVEL: 4
 
