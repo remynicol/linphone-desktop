@@ -1,7 +1,7 @@
-name: Desktop PR 10 macOS test builds
+name: Desktop PR 10 Intel test build with bounded source retry
 on:
   push:
-    branches: [ci/desktop-master-pr10-distributables]
+    branches: [ci/desktop-master-pr10-intel-fetch-retry]
 permissions:
   contents: read
 
@@ -23,11 +23,6 @@ jobs:
             host: mac
             arch: clang_64
             machine: x86_64
-          - os: macos-15
-            label: macOS Apple Silicon
-            host: mac
-            arch: clang_64
-            machine: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -48,7 +43,16 @@ jobs:
           test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
           git -C external/linphone-sdk config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
           git -C external/linphone-sdk config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
-          git -C external/linphone-sdk submodule update --init --recursive --jobs 4
+          fetched=false
+          for attempt in 1 2 3; do
+            if git -C external/linphone-sdk submodule update --init --recursive --jobs 2; then
+              fetched=true
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 15))"; fi
+          done
+          test "$fetched" = true
+          test "$(git -C external/linphone-sdk rev-parse HEAD)" = "$SDK_SHA"
 
       - uses: jurplel/install-qt-action@v4
         with:
