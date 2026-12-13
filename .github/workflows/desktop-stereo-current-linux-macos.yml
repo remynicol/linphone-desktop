@@ -7,7 +7,7 @@ permissions:
 
 env:
   APP_SHA: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-  SDK_SHA: 807385c72e9cfa870626295d372b105f1b7c58db
+  SDK_SHA: c80c308a61b435796db6fc79c0760dbdaea219da
   CCACHE_MAXSIZE: 2G
   CMAKE_BUILD_PARALLEL_LEVEL: 4
 
@@ -82,7 +82,8 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
           mkdir -p evidence
-          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 0732da18cba49893a88dfc0a22398fd4c2abbc62
+          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 807385c72e9cfa870626295d372b105f1b7c58db
+          test "$(git -C external/linphone-sdk rev-parse HEAD^^)" = 0732da18cba49893a88dfc0a22398fd4c2abbc62
           git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py > "$RUNNER_TEMP/camera-compat.py"
           python - "$RUNNER_TEMP/camera-compat.py" <<'PY'
           import sys
@@ -90,7 +91,7 @@ jobs:
           path = Path(sys.argv[1])
           data = path.read_bytes()
           old = b"8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1"
-          new = b"807385c72e9cfa870626295d372b105f1b7c58db"
+          new = b"c80c308a61b435796db6fc79c0760dbdaea219da"
           assert data.count(old) == 1
           assert data.count(new) == 0
           path.write_bytes(data.replace(old, new))
