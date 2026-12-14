@@ -25,6 +25,8 @@ Group changes to describe their impact on the project, as follows:
 ### Changed
 - Windows packages are now `.msi` files; `-DENABLE_WINDOWS_MSI=OFF` builds the legacy NSIS installer
 
+### Fixed
+- Keep the call screen’s recording indicator and start/stop control in sync with the local recorder.
 
 ## [6.2.3] 2026-09-22
 
