@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26
+          - os: xcode-27
             label: macOS Apple Silicon recorder indicator
             host: mac
             arch: clang_64
