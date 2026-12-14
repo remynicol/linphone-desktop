@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 env:
-  APP_SHA: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
+  APP_SHA: c2489b4da72e09870e89892a436578221affc78f
   SDK_SHA: c80c308a61b435796db6fc79c0760dbdaea219da
   CCACHE_MAXSIZE: 2G
   CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -94,7 +94,10 @@ jobs:
           new = b"c80c308a61b435796db6fc79c0760dbdaea219da"
           assert data.count(old) == 1
           assert data.count(new) == 0
-          path.write_bytes(data.replace(old, new))
+          old_app = b"9c2b4f73f09d5b9a0703517d80c248770e988a4b"
+          new_app = b"c2489b4da72e09870e89892a436578221affc78f"
+          assert data.count(old_app) == 2 and data.count(new_app) == 0
+          path.write_bytes(data.replace(old, new).replace(old_app, new_app))
           PY
           python "$RUNNER_TEMP/camera-compat.py" | tee evidence/camera-compatibility.txt
           git diff -- Linphone/model/call/CallModel.cpp Linphone/core/call/CallCore.cpp Linphone/model/tool/ToolModel.cpp > evidence/camera-compatibility.diff
