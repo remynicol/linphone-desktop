@@ -19,6 +19,7 @@
  */
 
 #include "CallModel.hpp"
+#include "RecordingControlAction.hpp"
 
 #include <QDebug>
 
@@ -216,8 +217,10 @@ void CallModel::startRecording() {
 
 void CallModel::toggleRecording() {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
-	if (mMonitor->isLocalRecordingActive()) stopRecording();
-	else if (mMonitor->getState() == linphone::Call::State::StreamsRunning) startRecording();
+	const auto action = recordingControlAction(mMonitor->isLocalRecordingActive(),
+	                                           mMonitor->getState() == linphone::Call::State::StreamsRunning);
+	if (action == RecordingControlAction::Stop) stopRecording();
+	else if (action == RecordingControlAction::Start) startRecording();
 }
 
 void CallModel::stopRecording() {
