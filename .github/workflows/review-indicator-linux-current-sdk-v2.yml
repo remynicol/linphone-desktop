@@ -8,7 +8,7 @@ permissions:
 
 env:
   CAMERA_FIX: 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
-  APP_SHA: a3df1b48494d98499f4feeb67c9b8130242a7c78
+  APP_SHA: 42162ff38514065b09645b0c5f29da7cecea9a36
   SDK_SHA: d8b30675bd56dbcff1ae1cc90a49810a379f1768
   CCACHE_MAXSIZE: 2G
   CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -91,9 +91,15 @@ jobs:
           source = sys.stdin.read()
           old_pair = "\"a3df1b48494d98499f4feeb67c9b8130242a7c78\": (\n        \"263c36519097710c8cd60526c87787bbe372ba8d\","
           new_sdk = "d8b30675bd56dbcff1ae1cc90a49810a379f1768"
-          assert os.environ["APP_SHA"] == "a3df1b48494d98499f4feeb67c9b8130242a7c78" and os.environ["SDK_SHA"] == new_sdk
+          assert os.environ["APP_SHA"] == "42162ff38514065b09645b0c5f29da7cecea9a36" and os.environ["SDK_SHA"] == new_sdk
           assert source.count(old_pair) == 1
           source = source.replace(old_pair, old_pair.replace("263c36519097710c8cd60526c87787bbe372ba8d", new_sdk), 1)
+          old_app = "a3df1b48494d98499f4feeb67c9b8130242a7c78"
+          new_app = os.environ["APP_SHA"]
+          old_call_model = "21e9cbdd45dba858f437d321b40af41848bedac0"
+          assert source.count(old_app) == 2
+          assert source.count(old_call_model) == 1
+          source = source.replace(old_app, new_app).replace(old_call_model, "1014f2dfa757ef1e061657f6f329f2eadf25382b")
           exec(compile(source, "<pinned CI camera overlay>", "exec"))
           '
           git diff --ignore-submodules=all
@@ -175,7 +181,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
-      APP_SHA: a3df1b48494d98499f4feeb67c9b8130242a7c78
+      APP_SHA: 42162ff38514065b09645b0c5f29da7cecea9a36
       SDK_SHA: d8b30675bd56dbcff1ae1cc90a49810a379f1768
       CAMERA_FIX: 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
     steps:
