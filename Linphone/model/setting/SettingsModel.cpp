@@ -19,6 +19,7 @@
  */
 
 #include "SettingsModel.hpp"
+#include "CallRecordingSettings.hpp"
 #include <linphone/linphonecore.h> // for LINPHONE_VOLUME_DB_LOWEST
 
 #include "core/App.hpp"
@@ -616,12 +617,12 @@ void SettingsModel::setAutomaticallyRecordCallsEnabled(bool enabled) {
 
 bool SettingsModel::getSeparateCallRecordingChannels() const {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
-	return !!mConfig->getInt("sound", "recording_separate_channels", 0);
+	return CallRecordingSettings::separateChannelsEnabled(*mConfig);
 }
 
 void SettingsModel::setSeparateCallRecordingChannels(bool enabled) {
 	mustBeInLinphoneThread(log().arg(Q_FUNC_INFO));
-	mConfig->setInt("sound", "recording_separate_channels", enabled);
+	CallRecordingSettings::setSeparateChannelsEnabled(*mConfig, enabled);
 	emit separateCallRecordingChannelsChanged(enabled);
 }
 
