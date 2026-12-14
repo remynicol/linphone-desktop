@@ -19,9 +19,9 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 123); do
             remaining=0
-            for run in 49170461067; do
+            for run in 49249470533; do
               actual_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)"
-              test "$actual_sha" = "86a9d96d42244292b7e435382a202cd4e5130096"
+              test "$actual_sha" = "fe79ae96c0beb1948b607210664df0aae97d2188"
               status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)"
               echo "Package run $run: $status"
               if [ "$status" != completed ]; then
@@ -46,7 +46,7 @@ jobs:
         include:
           - platform: linux
             os: ubuntu-22.04
-            run: 49170461067
+            run: 49249470533
             artifact: linphone-desktop-stereo-current-linux-X64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
@@ -615,7 +615,7 @@ jobs:
           set -euxo pipefail
           image="$(find "$PWD/pkg" -name '*.AppImage' -print -quit)"
           test -s "$image"
-          grep -F 'app=9c2b4f73f09d5b9a0703517d80c248770e988a4b' "$(dirname "$image")/camera-compatibility.txt"
+          grep -F 'app=c2489b4da72e09870e89892a436578221affc78f' "$(dirname "$image")/camera-compatibility.txt"
           grep -F 'sdk=c80c308a61b435796db6fc79c0760dbdaea219da' "$(dirname "$image")/camera-compatibility.txt"
           (cd "$(dirname "$image")"; sha256sum -c SHA256SUMS)
           cd "$RUNNER_TEMP"
