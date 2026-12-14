@@ -23,6 +23,10 @@ Linphone is dual licensed, and is available either :
 - [Linphone public wiki](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/)
 
 
+## Separate-channel call recording
+
+For a one-to-one call, open **Settings > Calls** and enable **Separate audio channels**. The recording puts your voice on the left and the other caller’s voice on the right, so you can listen to or transcribe each voice separately. The option is off by default, which mixes both voices. Turning it on does not start recording or change automatic recording.
+
 ## Build dependencies
 
 As linphone-desktop depends on [Linphone SDK](https://gitlab.linphone.org/BC/public/linphone-sdk), you need to install to Build dependencies common to all target platforms of this project: [The Linphone SDK depdencies](https://gitlab.linphone.org/BC/public/linphone-sdk#common-to-all-target-platforms) 
