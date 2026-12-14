@@ -13,6 +13,7 @@ Group changes to describe their impact on the project, as follows:
 ## [Unreleased]
 
 ### Added
+- Add **Separate audio channels** under **Settings > Calls** for one-to-one call recordings. When enabled, the local voice is on the left and the remote voice on the right. Recordings are mixed by default.
 - Windows MSI installer built with WiX 5, replacing the NSIS installer:
     - silent install, uninstall and repair with the standard `msiexec` options, plus `INSTALLDIR`, `FORCECLOSE`, `NOFORCECLOSE`, `CLOSETIMEOUT`, `RESTARTAPP` and `PURGE` properties
     - upgrades keep the install folder, refuse downgrades and replace the previous version in a single transaction
