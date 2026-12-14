@@ -59,6 +59,8 @@ public:
 
 	bool getAutomaticallyRecordCallsEnabled() const;
 	void setAutomaticallyRecordCallsEnabled(bool enabled);
+	bool getSeparateCallRecordingChannels() const;
+	void setSeparateCallRecordingChannels(bool enabled);
 
 	bool getEchoCancellationEnabled() const;
 	void setEchoCancellationEnabled(bool enabled);
@@ -302,6 +304,7 @@ signals:
 	void hidEnabledChanged(bool enabled);
 	void noiseSuppressionEnabledChanged(bool enabled);
 	void automaticallyRecordCallsEnabledChanged(bool enabled);
+	void separateCallRecordingChannelsChanged(bool enabled);
 	void autoAnswerEnabledChanged(bool enabled);
 	void keepCallViewInBackgroundChanged(bool keep);
 
