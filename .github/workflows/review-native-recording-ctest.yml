@@ -1,0 +1,43 @@
+name: Desktop native call recording CTests
+on:
+  push:
+    branches: [ci/review-native-recording-ctest]
+    paths: ['.github/workflows/review-native-recording-ctest.yml']
+permissions:
+  contents: read
+jobs:
+  ctest:
+    name: Desktop ${{ matrix.feature }} CTest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - feature: recorder-control
+            app: 42162ff38514065b09645b0c5f29da7cecea9a36
+          - feature: separate-channels
+            app: c2489b4da72e09870e89892a436578221affc78f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.app }}
+          persist-credentials: false
+      - name: Run the exact app revision's standalone CTest
+        shell: bash
+        env:
+          APP_SHA: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          printf 'Desktop=%s\nCI=%s\n' "$APP_SHA" "$GITHUB_SHA" > revisions.txt
+          cmake -S tests -B build-recording-tests
+          cmake --build build-recording-tests --config Release
+          ctest --test-dir build-recording-tests -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.feature }}-ctest
+          path: |
+            revisions.txt
+            build-recording-tests/Testing/Temporary/LastTest.log
+          retention-days: 14
