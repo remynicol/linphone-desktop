@@ -1,4 +1,4 @@
-name: Desktop recorder indicator DMGs on Intel and Apple Silicon
+name: Desktop recorder indicator DMG on Apple Silicon
 on:
   push:
     branches: [ci/desktop-recorder-apple-silicon-packages]
@@ -21,14 +21,6 @@ jobs:
             host: mac
             arch: clang_64
             machine: arm64
-            feature: indicator
-            app: 42162ff38514065b09645b0c5f29da7cecea9a36
-            sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
-          - os: macos-26-intel
-            label: macOS Intel recorder indicator
-            host: mac
-            arch: clang_64
-            machine: x86_64
             feature: indicator
             app: 42162ff38514065b09645b0c5f29da7cecea9a36
             sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
