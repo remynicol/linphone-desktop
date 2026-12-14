@@ -1,4 +1,4 @@
-name: Desktop stereo DMG on Intel
+name: Desktop recorder indicator DMGs on Intel and Apple Silicon
 on:
   push:
     branches: [ci/desktop-recorder-apple-silicon-packages]
@@ -16,14 +16,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: macos-15
+            label: macOS Apple Silicon recorder indicator
+            host: mac
+            arch: clang_64
+            machine: arm64
+            feature: indicator
+            app: 42162ff38514065b09645b0c5f29da7cecea9a36
+            sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
           - os: macos-26-intel
-            label: macOS Intel stereo
+            label: macOS Intel recorder indicator
             host: mac
             arch: clang_64
             machine: x86_64
-            feature: stereo
-            app: 9c2b4f73f09d5b9a0703517d80c248770e988a4b
-            sdk: c80c308a61b435796db6fc79c0760dbdaea219da
+            feature: indicator
+            app: 42162ff38514065b09645b0c5f29da7cecea9a36
+            sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
     env:
       APP_SHA: ${{ matrix.app }}
       SDK_SHA: ${{ matrix.sdk }}
@@ -67,14 +75,16 @@ jobs:
       - name: Install Python build dependencies
         run: python -m pip install cmake==3.31.6 pystache six graphviz ninja
 
-      - name: Install Intel macOS build prerequisites
+      - name: Install macOS build prerequisites
         shell: bash
         timeout-minutes: 15
         run: |
           set -euxo pipefail
           test "$(uname -m)" = "${{ matrix.machine }}"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          for tool in pkg-config nasm yasm; do
+          tools=(pkg-config nasm yasm)
+          if [ "$(uname -m)" = arm64 ]; then tools+=(doxygen); fi
+          for tool in "${tools[@]}"; do
             if ! command -v "$tool" >/dev/null; then
               formula="$tool"
               if [ "$formula" = pkg-config ]; then formula=pkgconf; fi
@@ -85,20 +95,22 @@ jobs:
           echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
           printf '%s\n' 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' > "$RUNNER_TEMP/meson-requirement.txt"
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/meson-requirement.txt"
-          dir="$RUNNER_TEMP/qual-doxygen"
-          archive="$dir/doxygen-1.18.0-mac-intel.zip"
-          mkdir -p "$dir"
-          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
-            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0-mac-intel.zip -o "$archive"
-          printf '%s  %s\n' 8045d72f6f900fd430042339c1493d6eefcc85a7f990361fb57685682f16a2f9 "$archive" | shasum -a 256 -c -
-          ditto -x -k "$archive" "$dir/extracted"
-          doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
-          test -x "$doxygen_bin"
-          xcrun lipo "$doxygen_bin" -verify_arch x86_64
-          doxygen_version="$("$doxygen_bin" --version)"
-          printf 'Doxygen version: %s\n' "$doxygen_version"
-          test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
-          dirname "$doxygen_bin" >> "$GITHUB_PATH"
+          if [ "$(uname -m)" = x86_64 ]; then
+            dir="$RUNNER_TEMP/qual-doxygen"
+            archive="$dir/doxygen-1.18.0-mac-intel.zip"
+            mkdir -p "$dir"
+            curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+              https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0-mac-intel.zip -o "$archive"
+            printf '%s  %s\n' 8045d72f6f900fd430042339c1493d6eefcc85a7f990361fb57685682f16a2f9 "$archive" | shasum -a 256 -c -
+            ditto -x -k "$archive" "$dir/extracted"
+            doxygen_bin="$(find "$dir/extracted" -type f -name doxygen -print -quit)"
+            test -x "$doxygen_bin"
+            xcrun lipo "$doxygen_bin" -verify_arch x86_64
+            doxygen_version="$("$doxygen_bin" --version)"
+            printf 'Doxygen version: %s\n' "$doxygen_version"
+            test "$(printf '%s\n' "$doxygen_version" | awk 'NR == 1 {print $1}')" = 1.18.0
+            dirname "$doxygen_bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Apply exact CI-only camera compatibility
         shell: bash
@@ -106,7 +118,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin 713781a3cfb3232ad9d5fc4cf491e5659f820bc0
           mkdir -p evidence
-          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 807385c72e9cfa870626295d372b105f1b7c58db
+          test "$(git -C external/linphone-sdk rev-parse HEAD^)" = 0732da18cba49893a88dfc0a22398fd4c2abbc62
           shim="$RUNNER_TEMP/desktop-sdk-camera-compatibility.py"
           git show 713781a3cfb3232ad9d5fc4cf491e5659f820bc0:ci/desktop-sdk-camera-compatibility.py > "$shim"
           python - "$shim" "$SDK_SHA" <<'PY'
@@ -115,10 +127,15 @@ jobs:
 
           path = Path(sys.argv[1])
           data = path.read_bytes()
-          old = b"8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1"
-          new = sys.argv[2].encode("ascii")
-          assert data.count(old) == 1 and data.count(new) == 0
-          path.write_bytes(data.replace(old, new))
+          substitutions = (
+              (b"a3df1b48494d98499f4feeb67c9b8130242a7c78", b"42162ff38514065b09645b0c5f29da7cecea9a36", 2),
+              (b"263c36519097710c8cd60526c87787bbe372ba8d", sys.argv[2].encode("ascii"), 1),
+              (b"21e9cbdd45dba858f437d321b40af41848bedac0", b"1014f2dfa757ef1e061657f6f329f2eadf25382b", 1),
+          )
+          for before, after, count in substitutions:
+              assert data.count(before) == count and data.count(after) == 0
+              data = data.replace(before, after)
+          path.write_bytes(data)
           PY
           python "$shim" | tee evidence/camera-compatibility.txt
           git diff -- Linphone/model/call/CallModel.cpp Linphone/model/tool/ToolModel.cpp Linphone/core/call/CallCore.cpp > evidence/camera-compatibility.diff
